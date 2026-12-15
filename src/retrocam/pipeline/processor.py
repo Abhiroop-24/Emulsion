@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import ctypes
+import gc
 import hashlib
 import io
 import logging
@@ -100,7 +102,7 @@ class ProcessingWorker:
         self._cfg = cfg
         self._db = db
         self._look_hook = look_hook
-        self._queue: queue.Queue[CaptureJob | None] = queue.Queue(maxsize=8)
+        self._queue: queue.Queue[CaptureJob | None] = queue.Queue(maxsize=6)
         self._stop_ev = threading.Event()
         self._thread: threading.Thread | None = None
         self._state_lock = threading.Lock()
@@ -197,7 +199,9 @@ class ProcessingWorker:
         thumb_seed = np.ascontiguousarray(arr[::step_y, ::step_x])
 
         img = Image.fromarray(arr)
-        del arr  # Release full-res numpy copy early to stay well below 300 MB RSS
+        # Drop references on CaptureJob so full-res 15MB numpy buffer frees immediately
+        del arr
+        job.image_rgb = np.empty((0,), dtype=np.uint8)
 
         # 5. Mild sharpening is applied in VideoCore IV ISP hardware via Sharpness control (0ms CPU).
         # 6. Look / effects / Polaroid frame / date stamp
@@ -323,6 +327,12 @@ class ProcessingWorker:
         self.last_error = None
         self.last_process_sec = time.perf_counter() - t0
         self.total_saved += 1
+        del img, jpg_bytes, thumb, thumb_seed
+        gc.collect()
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
         log.info(
             "Saved photo %s (%dx%d, %.2f KB) in %.3fs",
             job.paths.jpeg_path.name,

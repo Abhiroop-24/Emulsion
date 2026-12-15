@@ -40,12 +40,14 @@ def apply_soft_bloom(img: Image.Image, amount: float = 0.25, threshold: int = 20
     w, h = img.size
     sw, sh = max(32, w // 8), max(24, h // 8)
     small = img.resize((sw, sh), Image.Resampling.BILINEAR)
-    # Extract bright highlights only
-    lut = [0 if i < threshold else int((i - threshold) * 255 / max(1, 255 - threshold)) for i in range(256)] * 3
+    # Extract bright highlights and attenuate while still low-res (~230 KB vs 15 MB)
+    scale_amt = min(1.0, amount)
+    lut = [
+        0 if i < threshold else int(((i - threshold) * 255 / max(1, 255 - threshold)) * scale_amt)
+        for i in range(256)
+    ] * 3
     bright = small.point(lut).filter(ImageFilter.GaussianBlur(radius=5))
     glow = bright.resize((w, h), Image.Resampling.BILINEAR)
-    if amount < 0.99:
-        glow = glow.point([int(i * min(1.0, amount)) for i in range(256)] * 3)
     return ImageChops.screen(img, glow)
 
 
@@ -68,13 +70,16 @@ def apply_vignette(img: Image.Image, amount: float = 0.32) -> Image.Image:
             _VIGNETTE_CACHE.clear()
         _VIGNETTE_CACHE[key] = mask_u8
 
-    arr = np.asarray(img, dtype=np.uint8)
-    out = np.empty_like(arr)
-    strip = 486
+    out = np.array(img, dtype=np.uint8, copy=True)
+    strip = 81
     for y0 in range(0, h, strip):
         y1 = min(h, y0 + strip)
-        res = (arr[y0:y1].astype(np.uint32) * mask_u8[y0:y1, :, None] + 128) // 255
-        out[y0:y1] = np.clip(res, 0, 255).astype(np.uint8)
+        sub = out[y0:y1].astype(np.uint32)
+        sub *= mask_u8[y0:y1, :, None]
+        sub += np.uint32(128)
+        sub >>= np.uint32(8)
+        np.clip(sub, 0, 255, out=sub)
+        out[y0:y1] = sub.astype(np.uint8)
     return Image.fromarray(out)
 
 
@@ -83,26 +88,26 @@ def apply_film_grain(img: Image.Image, sigma: float = 6.0, monochrome: bool = Fa
     if sigma <= 0.0:
         return img
     tile = (_get_grain_tile() * float(sigma)).astype(np.int16)
-    arr = np.asarray(img, dtype=np.uint8)
-    h, w, _ = arr.shape
-    out = np.empty_like(arr)
+    out = np.array(img, dtype=np.uint8, copy=True)
+    h, w, _ = out.shape
     # Tile 512x512 noise cleanly over width
     reps_x = (w + 511) // 512
     row_tile = np.tile(tile, (1, reps_x))[:, :w]
-    strip = 486
+    strip = 81
     for y0 in range(0, h, strip):
         y1 = min(h, y0 + strip)
         sh = y1 - y0
         noise_s = np.tile(row_tile, ((sh + 511) // 512, 1))[:sh]
+        buf = out[y0:y1].astype(np.int16)
         if monochrome:
-            res = arr[y0:y1].astype(np.int16) + noise_s[:, :, None]
+            buf += noise_s[:, :, None]
         else:
             # Slightly shifted channels give organic color dye cloud look
-            n_r = noise_s
-            n_g = np.roll(noise_s, 17, axis=1)
-            n_b = np.roll(noise_s, 37, axis=0)
-            res = arr[y0:y1].astype(np.int16) + np.stack([n_r, n_g, n_b], axis=-1)
-        out[y0:y1] = np.clip(res, 0, 255).astype(np.uint8)
+            buf[..., 0] += noise_s
+            buf[..., 1] += np.roll(noise_s, 17, axis=1)
+            buf[..., 2] += np.roll(noise_s, 37, axis=0)
+        np.clip(buf, 0, 255, out=buf)
+        out[y0:y1] = buf.astype(np.uint8)
     return Image.fromarray(out)
 
 
@@ -116,7 +121,9 @@ def apply_digicam_2000s(img: Image.Image, strength: float = 1.0) -> Image.Image:
     w, h = work.size
     if w >= 1200 and s >= 0.4:
         ccd_w, ccd_h = max(640, int(w * 0.62)), max(480, int(h * 0.62))
-        work = work.resize((ccd_w, ccd_h), Image.Resampling.BILINEAR).resize((w, h), Image.Resampling.BICUBIC)
+        small = work.resize((ccd_w, ccd_h), Image.Resampling.BILINEAR)
+        work = small.resize((w, h), Image.Resampling.BICUBIC)
+        small.close()
     work = ImageEnhance.Color(work).enhance(1.0 + 0.28 * s)
     work = ImageEnhance.Contrast(work).enhance(1.0 + 0.22 * s)
     # Slightly blown highlights via mild gamma/shoulder push

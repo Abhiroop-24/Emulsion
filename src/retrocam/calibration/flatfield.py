@@ -213,15 +213,19 @@ def apply_flatfield(img_rgb: np.ndarray, cfg: CalibrationSettings) -> np.ndarray
     if cfg.max_gain < 1.99:
         gain_delta_full = _get_cached_gain_delta_u8(h, w, cfg)
         out = np.empty_like(work)
-        strip = 486
+        strip = 81
         for y0 in range(0, h, strip):
             y1 = min(h, y0 + strip)
-            # Use uint32 because 255 * 511 = 130305 overflows uint16 (65535)
+            # In-place uint32 arithmetic in 81-row strips (~2.5 MB scratch vs 75 MB)
             w_s = work[y0:y1].astype(np.uint32)
-            g_s = np.uint32(256) + gain_delta_full[y0:y1]
-            res = (w_s * g_s + 128) >> 8
-            np.clip(res, 0, 255, out=res)
-            out[y0:y1] = res.astype(np.uint8)
+            g_s = gain_delta_full[y0:y1].astype(np.uint32)
+            g_s += np.uint32(256)
+            np.multiply(w_s, g_s, out=w_s)
+            del g_s
+            w_s += np.uint32(128)
+            w_s >>= np.uint32(8)
+            np.clip(w_s, 0, 255, out=w_s)
+            out[y0:y1] = w_s.astype(np.uint8)
         return out
 
     gain_lr = build_gain_map_lowres(h, w, cfg)
@@ -233,11 +237,17 @@ def apply_flatfield(img_rgb: np.ndarray, cfg: CalibrationSettings) -> np.ndarray
     )
 
     out = np.empty_like(work)
-    strip = 162
+    strip = 81
     scale_step = np.float32(max_delta / 255.0)
     for y0 in range(0, h, strip):
         y1 = min(h, y0 + strip)
-        g_strip = np.float32(1.0) + gain_full_u8[y0:y1].astype(np.float32) * scale_step
-        res = work[y0:y1].astype(np.float32) * g_strip
-        out[y0:y1] = np.clip(res + 0.5, 0, 255).astype(np.uint8)
+        g_strip = gain_full_u8[y0:y1].astype(np.float32)
+        g_strip *= scale_step
+        g_strip += np.float32(1.0)
+        res = work[y0:y1].astype(np.float32)
+        res *= g_strip
+        del g_strip
+        res += np.float32(0.5)
+        np.clip(res, 0.0, 255.0, out=res)
+        out[y0:y1] = res.astype(np.uint8)
     return out
