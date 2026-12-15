@@ -1,0 +1,74 @@
+camera:
+  tuning_file: "/usr/share/libcamera/ipa/rpi/vc4/ov5647.json"
+  rotation_deg: 180        # Verified in M0: module mounted 180 deg inverted in current rig
+  preview:
+    width: 640
+    height: 480
+    sensor_width: 1296
+    sensor_height: 972
+    pixel_format: "BGR888" # Verified in M0: libcamera BGR888 = [R,G,B] memory order
+    buffer_count: 3
+    fps_target: 30
+  still:
+    width: 2592
+    height: 1944
+    pixel_format: "BGR888"
+    buffer_count: 1
+    jpeg_quality: 92
+    mild_sharpen: true
+  iso_gain_map:
+    # OV5647 AnalogueGain hardware bounds: [1.0 .. 63.9375]
+    # Standard base ISO 100 maps to 1.0x gain; capped at ISO 3200 (32.0x) for usable image quality
+    - iso: 100
+      gain: 1.0
+    - iso: 200
+      gain: 2.0
+    - iso: 400
+      gain: 4.0
+    - iso: 800
+      gain: 8.0
+    - iso: 1600
+      gain: 16.0
+    - iso: 3200
+      gain: 32.0
+  shutter_presets_us:
+    - 125       # 1/8000 (clamped to real sensor min 86-130us)
+    - 250       # 1/4000
+    - 500       # 1/2000
+    - 1000      # 1/1000
+    - 2000      # 1/500
+    - 4000      # 1/250
+    - 8000      # 1/125
+    - 16667     # 1/60
+    - 33333     # 1/30
+    - 66667     # 1/15
+    - 125000    # 1/8
+    - 250000    # 1/4
+    - 500000    # 1/2
+    - 1000000   # 1s
+  wb_presets:
+    auto:
+      awb_enable: true
+      awb_mode: 0
+      kelvin: null
+    daylight:
+      awb_enable: true
+      awb_mode: 4
+      kelvin: 5500
+    cloudy:
+      awb_enable: true
+      awb_mode: 5
+      kelvin: 6500
+    tungsten:
+      awb_enable: true
+      awb_mode: 2
+      kelvin: 3000
+    fluorescent:
+      awb_enable: true
+      awb_mode: 3
+      kelvin: 4200
+    shade:
+      awb_enable: false
+      awb_mode: 0
+      colour_gains: [2.1, 1.3]
+      kelvin: 7500

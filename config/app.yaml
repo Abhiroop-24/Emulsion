@@ -1,0 +1,31 @@
+app:
+  name: "RetroCam"
+  version: "0.1.0"
+  logical_width: 640
+  logical_height: 480
+  target_fps: 30
+  display_backend: "sdl"   # "sdl" | "headless" | "spi_fb"
+  fullscreen: true
+  hide_cursor: false       # mouse visible on HDMI; hidden in touch mode later
+  data_dir: "/home/abhiroop/.local/share/retrocam"
+  dcim_dir: "/home/abhiroop/DCIM"
+  log_dir: "/home/abhiroop/.local/state/retrocam/logs"
+  nocam_flag_path: "/boot/firmware/nocam"
+
+defaults:
+  look: "none"
+  look_strength: 1.0
+  image_size: "5mp"        # "5mp" | "2mp" | "vga"
+  save_dng: false
+  save_original: false
+  date_stamp: false
+  self_timer_sec: 0        # 0 | 2 | 10
+  burst_count: 1           # 1..5
+
+sync:
+  enabled: false
+  remote_name: "gdrive"
+  remote_folder: "RetroCam"
+  bwlimit_kbps: 512
+  poll_interval_sec: 15
+  delete_after_upload: false

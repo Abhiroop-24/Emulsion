@@ -1,0 +1,19 @@
+calibration:
+  enabled: true
+  # Software residual flat-field / corner-vignette & color-cast compensation
+  # Complements libcamera ov5647.json ALSC (which applies luminance_strength=0.5 over 2.25x falloff).
+  mode: "radial_plus_grid"
+  max_gain: 1.45
+  strength: 0.55
+  # Default smooth empirical radial coefficients (c2 * r^2 + c4 * r^4) until user runs white flat-field capture
+  radial_coeffs_rgb:
+    r: [0.22, 0.10]
+    g: [0.20, 0.08]
+    b: [0.24, 0.10]
+  # Optional 12x16 per-channel gain grid populated by calibration tool
+  grid_shape: [12, 16]
+  grid_r: null
+  grid_g: null
+  grid_b: null
+  hot_pixel_mitigation: false  # ISP rpi.dpc handles this; verified 0 hot pixels in M0 audit
+  hot_pixel_threshold_ratio: 4.0

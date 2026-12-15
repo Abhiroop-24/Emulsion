@@ -1,0 +1,130 @@
+scenes:
+  auto:
+    label: "AUTO"
+    description: "Balanced auto exposure and auto white balance"
+    controls:
+      AeEnable: true
+      AeExposureMode: 0      # Normal
+      AeMeteringMode: 0      # CentreWeighted
+      AwbEnable: true
+      AwbMode: 0             # Auto
+      ExposureValue: 0.0
+      Contrast: 1.0
+      Saturation: 1.0
+      Sharpness: 1.0
+      NoiseReductionMode: 2  # Fast
+    postprocess:
+      mild_sharpen: true
+      shadow_lift: 0.0
+
+  portrait:
+    label: "PORTRAIT"
+    description: "Gentle contrast, natural skin tones, soft sharpening"
+    controls:
+      AeEnable: true
+      AeExposureMode: 0      # Normal
+      AeMeteringMode: 0      # CentreWeighted
+      AwbEnable: true
+      AwbMode: 0             # Auto
+      ExposureValue: 0.3
+      Contrast: 0.92
+      Saturation: 0.95
+      Sharpness: 0.75
+      NoiseReductionMode: 2
+    postprocess:
+      mild_sharpen: false
+      shadow_lift: 0.05
+
+  landscape:
+    label: "LANDSCAPE"
+    description: "Crisp detail, rich foliage/sky contrast, matrix metering"
+    controls:
+      AeEnable: true
+      AeExposureMode: 0
+      AeMeteringMode: 2      # Matrix
+      AwbEnable: true
+      AwbMode: 4             # Daylight
+      ExposureValue: -0.2
+      Contrast: 1.18
+      Saturation: 1.15
+      Sharpness: 1.35
+      NoiseReductionMode: 2
+    postprocess:
+      mild_sharpen: true
+      shadow_lift: 0.0
+
+  night:
+    label: "NIGHT"
+    description: "Longer shutter allowance up to 1/2s, higher gain limit, high-quality denoise"
+    controls:
+      AeEnable: true
+      AeExposureMode: 2      # Long
+      AeMeteringMode: 2      # Matrix
+      AwbEnable: true
+      AwbMode: 0
+      ExposureValue: 0.0
+      Contrast: 1.05
+      Saturation: 0.95
+      Sharpness: 0.85
+      NoiseReductionMode: 1  # HighQuality
+      FrameDurationLimits: [33333, 500000]
+    postprocess:
+      mild_sharpen: false
+      shadow_lift: 0.08
+
+  sports:
+    label: "SPORTS"
+    description: "Short exposure bias to freeze motion within OV5647 gain budget"
+    controls:
+      AeEnable: true
+      AeExposureMode: 1      # Short
+      AeMeteringMode: 0      # CentreWeighted
+      AwbEnable: true
+      AwbMode: 0
+      ExposureValue: 0.0
+      Contrast: 1.1
+      Saturation: 1.05
+      Sharpness: 1.2
+      NoiseReductionMode: 2
+      FrameDurationLimits: [21581, 33333]
+    postprocess:
+      mild_sharpen: true
+      shadow_lift: 0.0
+
+  backlight:
+    label: "BACKLIGHT"
+    description: "Spot/center bias with +0.7 EV lift for backlit subjects"
+    controls:
+      AeEnable: true
+      AeExposureMode: 0
+      AeMeteringMode: 1      # Spot
+      AwbEnable: true
+      AwbMode: 0
+      ExposureValue: 0.7
+      Contrast: 0.9
+      Saturation: 1.0
+      Sharpness: 1.0
+      NoiseReductionMode: 2
+    postprocess:
+      mild_sharpen: true
+      shadow_lift: 0.12
+
+  indoor:
+    label: "INDOOR"
+    description: "Warm indoor AWB bias with flicker-safe 50Hz period (10000us)"
+    controls:
+      AeEnable: true
+      AeExposureMode: 0
+      AeMeteringMode: 0
+      AwbEnable: true
+      AwbMode: 1             # Incandescent/Indoor fallback
+      AeFlickerMode: 1       # Manual flicker period
+      AeFlickerPeriod: 10000 # 50Hz mains (India/EU) -> 10ms half-cycle
+      ExposureValue: 0.2
+      Contrast: 1.02
+      Saturation: 1.0
+      Sharpness: 1.05
+      NoiseReductionMode: 2
+    postprocess:
+      mild_sharpen: true
+      shadow_lift: 0.04

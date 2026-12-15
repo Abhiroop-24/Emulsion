@@ -1,0 +1,355 @@
+"""Typed configuration dataclasses and strict validation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+class ConfigValidationError(ValueError):
+    """Raised when configuration YAML files fail schema or range checks."""
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    name: str
+    version: str
+    logical_width: int
+    logical_height: int
+    target_fps: int
+    display_backend: str
+    fullscreen: bool
+    hide_cursor: bool
+    data_dir: Path
+    dcim_dir: Path
+    log_dir: Path
+    nocam_flag_path: Path
+
+
+@dataclass(frozen=True)
+class DefaultsSettings:
+    look: str
+    look_strength: float
+    image_size: str
+    save_dng: bool
+    save_original: bool
+    date_stamp: bool
+    self_timer_sec: int
+    burst_count: int
+
+
+@dataclass(frozen=True)
+class SyncSettings:
+    enabled: bool
+    remote_name: str
+    remote_folder: str
+    bwlimit_kbps: int
+    poll_interval_sec: int
+    delete_after_upload: bool
+
+
+@dataclass(frozen=True)
+class StreamConfig:
+    width: int
+    height: int
+    sensor_width: int
+    sensor_height: int
+    pixel_format: str
+    buffer_count: int
+    fps_target: int
+
+
+@dataclass(frozen=True)
+class StillConfig:
+    width: int
+    height: int
+    pixel_format: str
+    buffer_count: int
+    jpeg_quality: int
+    mild_sharpen: bool
+
+
+@dataclass(frozen=True)
+class IsoGainEntry:
+    iso: int
+    gain: float
+
+
+@dataclass(frozen=True)
+class WbPreset:
+    name: str
+    awb_enable: bool
+    awb_mode: int
+    kelvin: int | None
+    colour_gains: tuple[float, float] | None = None
+
+
+@dataclass(frozen=True)
+class CameraSettings:
+    tuning_file: Path
+    rotation_deg: int
+    preview: StreamConfig
+    still: StillConfig
+    iso_gain_map: tuple[IsoGainEntry, ...]
+    shutter_presets_us: tuple[int, ...]
+    wb_presets: dict[str, WbPreset]
+
+
+@dataclass(frozen=True)
+class SceneDefinition:
+    key: str
+    label: str
+    description: str
+    controls: dict[str, Any]
+    postprocess: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CalibrationSettings:
+    enabled: bool
+    mode: str
+    max_gain: float
+    strength: float
+    radial_coeffs_rgb: dict[str, tuple[float, float]]
+    grid_shape: tuple[int, int]
+    grid_r: list[list[float]] | None
+    grid_g: list[list[float]] | None
+    grid_b: list[list[float]] | None
+    hot_pixel_mitigation: bool
+    hot_pixel_threshold_ratio: float
+
+
+@dataclass(frozen=True)
+class RetroCamConfig:
+    app: AppSettings
+    defaults: DefaultsSettings
+    sync: SyncSettings
+    camera: CameraSettings
+    scenes: dict[str, SceneDefinition]
+    calibration: CalibrationSettings
+
+
+def _require_dict(obj: Any, ctx: str) -> dict[str, Any]:
+    if not isinstance(obj, dict):
+        raise ConfigValidationError(f"{ctx} must be a mapping")
+    return obj
+
+
+def _require_int(obj: dict[str, Any], key: str, min_val: int, max_val: int, ctx: str) -> int:
+    if key not in obj or isinstance(obj[key], bool) or not isinstance(obj[key], int):
+        raise ConfigValidationError(f"{ctx}.{key} must be an integer")
+    val = obj[key]
+    if val < min_val or val > max_val:
+        raise ConfigValidationError(f"{ctx}.{key}={val} out of range [{min_val}, {max_val}]")
+    return val
+
+
+def _require_float(obj: dict[str, Any], key: str, min_val: float, max_val: float, ctx: str) -> float:
+    if key not in obj or isinstance(obj[key], bool) or not isinstance(obj[key], (int, float)):
+        raise ConfigValidationError(f"{ctx}.{key} must be a number")
+    val = float(obj[key])
+    if val < min_val or val > max_val:
+        raise ConfigValidationError(f"{ctx}.{key}={val} out of range [{min_val}, {max_val}]")
+    return val
+
+
+def _require_bool(obj: dict[str, Any], key: str, ctx: str) -> bool:
+    if key not in obj or not isinstance(obj[key], bool):
+        raise ConfigValidationError(f"{ctx}.{key} must be a boolean")
+    return obj[key]
+
+
+def _require_str(obj: dict[str, Any], key: str, ctx: str, choices: tuple[str, ...] | None = None) -> str:
+    if key not in obj or not isinstance(obj[key], str) or not obj[key].strip():
+        raise ConfigValidationError(f"{ctx}.{key} must be a non-empty string")
+    val = obj[key].strip()
+    if choices and val not in choices:
+        raise ConfigValidationError(f"{ctx}.{key}={val!r} not in {choices}")
+    return val
+
+
+def validate_config_dicts(
+    app_raw: dict[str, Any],
+    camera_raw: dict[str, Any],
+    scenes_raw: dict[str, Any],
+    calibration_raw: dict[str, Any],
+) -> RetroCamConfig:
+    """Validate raw parsed YAML dictionaries into a typed RetroCamConfig."""
+    app_sec = _require_dict(app_raw.get("app"), "app")
+    def_sec = _require_dict(app_raw.get("defaults"), "defaults")
+    sync_sec = _require_dict(app_raw.get("sync"), "sync")
+
+    app_settings = AppSettings(
+        name=_require_str(app_sec, "name", "app"),
+        version=_require_str(app_sec, "version", "app"),
+        logical_width=_require_int(app_sec, "logical_width", 320, 1920, "app"),
+        logical_height=_require_int(app_sec, "logical_height", 240, 1440, "app"),
+        target_fps=_require_int(app_sec, "target_fps", 10, 60, "app"),
+        display_backend=_require_str(app_sec, "display_backend", "app", ("sdl", "headless", "spi_fb")),
+        fullscreen=_require_bool(app_sec, "fullscreen", "app"),
+        hide_cursor=_require_bool(app_sec, "hide_cursor", "app"),
+        data_dir=Path(_require_str(app_sec, "data_dir", "app")),
+        dcim_dir=Path(_require_str(app_sec, "dcim_dir", "app")),
+        log_dir=Path(_require_str(app_sec, "log_dir", "app")),
+        nocam_flag_path=Path(_require_str(app_sec, "nocam_flag_path", "app")),
+    )
+    if app_settings.logical_width * 3 != app_settings.logical_height * 4:
+        raise ConfigValidationError("app logical canvas must maintain strict 4:3 aspect ratio")
+
+    defaults_settings = DefaultsSettings(
+        look=_require_str(def_sec, "look", "defaults"),
+        look_strength=_require_float(def_sec, "look_strength", 0.0, 1.0, "defaults"),
+        image_size=_require_str(def_sec, "image_size", "defaults", ("5mp", "2mp", "vga")),
+        save_dng=_require_bool(def_sec, "save_dng", "defaults"),
+        save_original=_require_bool(def_sec, "save_original", "defaults"),
+        date_stamp=_require_bool(def_sec, "date_stamp", "defaults"),
+        self_timer_sec=_require_int(def_sec, "self_timer_sec", 0, 30, "defaults"),
+        burst_count=_require_int(def_sec, "burst_count", 1, 5, "defaults"),
+    )
+    if defaults_settings.self_timer_sec not in (0, 2, 10):
+        raise ConfigValidationError("defaults.self_timer_sec must be 0, 2, or 10")
+
+    sync_settings = SyncSettings(
+        enabled=_require_bool(sync_sec, "enabled", "sync"),
+        remote_name=_require_str(sync_sec, "remote_name", "sync"),
+        remote_folder=_require_str(sync_sec, "remote_folder", "sync"),
+        bwlimit_kbps=_require_int(sync_sec, "bwlimit_kbps", 64, 50000, "sync"),
+        poll_interval_sec=_require_int(sync_sec, "poll_interval_sec", 2, 3600, "sync"),
+        delete_after_upload=_require_bool(sync_sec, "delete_after_upload", "sync"),
+    )
+
+    cam_sec = _require_dict(camera_raw.get("camera"), "camera")
+    prev_sec = _require_dict(cam_sec.get("preview"), "camera.preview")
+    still_sec = _require_dict(cam_sec.get("still"), "camera.still")
+
+    rotation_deg = _require_int(cam_sec, "rotation_deg", 0, 270, "camera")
+    if rotation_deg not in (0, 180):
+        raise ConfigValidationError("camera.rotation_deg must be 0 or 180")
+
+    preview_cfg = StreamConfig(
+        width=_require_int(prev_sec, "width", 320, 1296, "camera.preview"),
+        height=_require_int(prev_sec, "height", 240, 972, "camera.preview"),
+        sensor_width=_require_int(prev_sec, "sensor_width", 640, 2592, "camera.preview"),
+        sensor_height=_require_int(prev_sec, "sensor_height", 480, 1944, "camera.preview"),
+        pixel_format=_require_str(prev_sec, "pixel_format", "camera.preview", ("BGR888", "XBGR8888", "RGB888")),
+        buffer_count=_require_int(prev_sec, "buffer_count", 2, 6, "camera.preview"),
+        fps_target=_require_int(prev_sec, "fps_target", 10, 60, "camera.preview"),
+    )
+    if preview_cfg.sensor_width == 1920 and preview_cfg.sensor_height == 1080:
+        raise ConfigValidationError("Cropped 1080p sensor mode is forbidden for 4:3 full-FoV live view")
+
+    still_cfg = StillConfig(
+        width=_require_int(still_sec, "width", 640, 2592, "camera.still"),
+        height=_require_int(still_sec, "height", 480, 1944, "camera.still"),
+        pixel_format=_require_str(still_sec, "pixel_format", "camera.still", ("BGR888", "XBGR8888", "RGB888")),
+        buffer_count=_require_int(still_sec, "buffer_count", 1, 3, "camera.still"),
+        jpeg_quality=_require_int(still_sec, "jpeg_quality", 50, 100, "camera.still"),
+        mild_sharpen=_require_bool(still_sec, "mild_sharpen", "camera.still"),
+    )
+
+    iso_raw = cam_sec.get("iso_gain_map")
+    if not isinstance(iso_raw, list) or not iso_raw:
+        raise ConfigValidationError("camera.iso_gain_map must be a non-empty list")
+    iso_entries: list[IsoGainEntry] = []
+    for idx, item in enumerate(iso_raw):
+        d = _require_dict(item, f"camera.iso_gain_map[{idx}]")
+        iso_entries.append(
+            IsoGainEntry(
+                iso=_require_int(d, "iso", 50, 12800, f"camera.iso_gain_map[{idx}]"),
+                gain=_require_float(d, "gain", 1.0, 63.9375, f"camera.iso_gain_map[{idx}]"),
+            )
+        )
+
+    shutter_raw = cam_sec.get("shutter_presets_us")
+    if not isinstance(shutter_raw, list) or not shutter_raw:
+        raise ConfigValidationError("camera.shutter_presets_us must be a non-empty list")
+    shutters: list[int] = []
+    for idx, val in enumerate(shutter_raw):
+        if isinstance(val, bool) or not isinstance(val, int) or not (50 <= val <= 3_066_985):
+            raise ConfigValidationError(f"camera.shutter_presets_us[{idx}] invalid: {val!r}")
+        shutters.append(val)
+
+    wb_raw = _require_dict(cam_sec.get("wb_presets"), "camera.wb_presets")
+    wb_presets: dict[str, WbPreset] = {}
+    for wb_key, wb_val in wb_raw.items():
+        w = _require_dict(wb_val, f"camera.wb_presets.{wb_key}")
+        kelvin_val = w.get("kelvin")
+        if kelvin_val is not None and (isinstance(kelvin_val, bool) or not isinstance(kelvin_val, int) or not (1000 <= kelvin_val <= 12000)):
+            raise ConfigValidationError(f"camera.wb_presets.{wb_key}.kelvin invalid")
+        cg_raw = w.get("colour_gains")
+        cg_tuple: tuple[float, float] | None = None
+        if cg_raw is not None:
+            if not isinstance(cg_raw, list) or len(cg_raw) != 2:
+                raise ConfigValidationError(f"camera.wb_presets.{wb_key}.colour_gains must have 2 floats")
+            cg_tuple = (float(cg_raw[0]), float(cg_raw[1]))
+        wb_presets[wb_key] = WbPreset(
+            name=wb_key,
+            awb_enable=_require_bool(w, "awb_enable", f"camera.wb_presets.{wb_key}"),
+            awb_mode=_require_int(w, "awb_mode", 0, 7, f"camera.wb_presets.{wb_key}"),
+            kelvin=kelvin_val,
+            colour_gains=cg_tuple,
+        )
+
+    camera_settings = CameraSettings(
+        tuning_file=Path(_require_str(cam_sec, "tuning_file", "camera")),
+        rotation_deg=rotation_deg,
+        preview=preview_cfg,
+        still=still_cfg,
+        iso_gain_map=tuple(iso_entries),
+        shutter_presets_us=tuple(shutters),
+        wb_presets=wb_presets,
+    )
+
+    scenes_sec = _require_dict(scenes_raw.get("scenes"), "scenes")
+    if "auto" not in scenes_sec:
+        raise ConfigValidationError("scenes.auto is required")
+    scenes: dict[str, SceneDefinition] = {}
+    for skey, sval in scenes_sec.items():
+        sd = _require_dict(sval, f"scenes.{skey}")
+        ctrls = _require_dict(sd.get("controls"), f"scenes.{skey}.controls")
+        post = sd.get("postprocess", {})
+        if not isinstance(post, dict):
+            raise ConfigValidationError(f"scenes.{skey}.postprocess must be a mapping")
+        scenes[skey] = SceneDefinition(
+            key=skey,
+            label=_require_str(sd, "label", f"scenes.{skey}"),
+            description=_require_str(sd, "description", f"scenes.{skey}"),
+            controls=dict(ctrls),
+            postprocess=dict(post),
+        )
+
+    cal_sec = _require_dict(calibration_raw.get("calibration"), "calibration")
+    rc_raw = _require_dict(cal_sec.get("radial_coeffs_rgb"), "calibration.radial_coeffs_rgb")
+    radial_coeffs: dict[str, tuple[float, float]] = {}
+    for ch in ("r", "g", "b"):
+        pair = rc_raw.get(ch)
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ConfigValidationError(f"calibration.radial_coeffs_rgb.{ch} must have 2 floats")
+        radial_coeffs[ch] = (float(pair[0]), float(pair[1]))
+    gs = cal_sec.get("grid_shape")
+    if not isinstance(gs, list) or len(gs) != 2 or gs[0] < 2 or gs[1] < 2:
+        raise ConfigValidationError("calibration.grid_shape must be [rows>=2, cols>=2]")
+
+    cal_settings = CalibrationSettings(
+        enabled=_require_bool(cal_sec, "enabled", "calibration"),
+        mode=_require_str(cal_sec, "mode", "calibration", ("radial_plus_grid", "radial", "grid", "off")),
+        max_gain=_require_float(cal_sec, "max_gain", 1.0, 3.0, "calibration"),
+        strength=_require_float(cal_sec, "strength", 0.0, 1.0, "calibration"),
+        radial_coeffs_rgb=radial_coeffs,
+        grid_shape=(int(gs[0]), int(gs[1])),
+        grid_r=cal_sec.get("grid_r"),
+        grid_g=cal_sec.get("grid_g"),
+        grid_b=cal_sec.get("grid_b"),
+        hot_pixel_mitigation=_require_bool(cal_sec, "hot_pixel_mitigation", "calibration"),
+        hot_pixel_threshold_ratio=_require_float(cal_sec, "hot_pixel_threshold_ratio", 2.0, 20.0, "calibration"),
+    )
+
+    return RetroCamConfig(
+        app=app_settings,
+        defaults=defaults_settings,
+        sync=sync_settings,
+        camera=camera_settings,
+        scenes=scenes,
+        calibration=cal_settings,
+    )
