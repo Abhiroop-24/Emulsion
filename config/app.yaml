@@ -32,5 +32,5 @@ sync:
   remote_name: "gdrive"
   remote_folder: "RetroCam"
   bwlimit_kbps: 512
-  poll_interval_sec: 15
+  poll_interval_sec: 2
   delete_after_upload: false
