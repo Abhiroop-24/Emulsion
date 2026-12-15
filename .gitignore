@@ -20,3 +20,5 @@ secrets/
 rclone.conf
 *.token
 .env
+client_secret*.json
+*.apps.googleusercontent.com.json
