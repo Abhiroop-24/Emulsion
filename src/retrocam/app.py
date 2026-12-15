@@ -798,6 +798,14 @@ class RetroCamApp:
         if self.monitor:
             self.monitor.start()
         if self.sync_worker:
+            if self.state.sync_enabled:
+                # Catch up on photos taken while sync was off or before a crash/power cut.
+                try:
+                    queued = self.db.enqueue_existing_local_photos()
+                    if queued:
+                        log.info("Queued %d pending photo(s) for upload at startup", queued)
+                except Exception as exc:
+                    log.warning("Startup upload catch-up failed: %s", exc)
             self.sync_worker.start()
         self.display.start()
 

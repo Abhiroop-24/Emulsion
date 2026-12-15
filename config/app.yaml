@@ -28,7 +28,7 @@ defaults:
   burst_count: 1           # 1..5
 
 sync:
-  enabled: false
+  enabled: true
   remote_name: "gdrive"
   remote_folder: "RetroCam"
   bwlimit_kbps: 512
