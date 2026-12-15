@@ -7,6 +7,7 @@ app:
   display_backend: "sdl"   # "sdl" | "headless" | "spi_fb"
   fullscreen: true
   hide_cursor: false       # mouse visible on HDMI; hidden in touch mode later
+  theme_mode: "dark"       # "dark" | "light" monochrome UI theme
   data_dir: "/home/abhiroop/.local/share/retrocam"
   dcim_dir: "/home/abhiroop/DCIM"
   log_dir: "/home/abhiroop/.local/state/retrocam/logs"
@@ -15,6 +16,10 @@ app:
 defaults:
   look: "none"
   look_strength: 1.0
+  frames_enabled: true
+  artifacts_enabled: true
+  pack_counter_enabled: true
+  live_look_preview: true
   image_size: "5mp"        # "5mp" | "2mp" | "vga"
   save_dng: false
   save_original: false

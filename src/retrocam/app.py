@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 import logging
 from pathlib import Path
+import random
 import threading
 import time
 from typing import Any, Callable
@@ -72,9 +73,18 @@ class RetroCamApp:
         self.shutdown_dry_run = shutdown_dry_run
 
         self.state = UiState(
+            theme_mode=cfg.app.theme_mode,
             rotation_deg=cfg.camera.rotation_deg,
-            look_id=cfg.defaults.look if cfg.defaults.look in LOOK_IDS else "none",
+            look_id=cfg.defaults.look if cfg.defaults.look in cfg.presets.presets else "none",
             look_strength=cfg.defaults.look_strength,
+            frames_enabled=cfg.defaults.frames_enabled,
+            artifacts_enabled=cfg.defaults.artifacts_enabled,
+            polaroid_frame=cfg.defaults.frames_enabled,
+            pack_counter_enabled=cfg.defaults.pack_counter_enabled,
+            pack_shots_left=cfg.presets.pack_capacity,
+            pack_capacity=cfg.presets.pack_capacity,
+            live_look_preview=cfg.defaults.live_look_preview,
+            favorites=list(cfg.presets.default_favorites),
             date_stamp=cfg.defaults.date_stamp,
             image_size=cfg.defaults.image_size,
             save_dng=cfg.defaults.save_dng,
@@ -86,6 +96,8 @@ class RetroCamApp:
             mild_sharpen=cfg.camera.still.mild_sharpen,
         )
         self.renderer = UiRenderer(cfg)
+        self._rng = random.SystemRandom()
+        self._last_click_pos: tuple[int, int] | None = None
         self._hitboxes: list[HitBox] = []
         self._running = False
         self._capture_thread: threading.Thread | None = None
@@ -93,6 +105,7 @@ class RetroCamApp:
         self._last_hist: np.ndarray | None = None
         self._last_frame_id = -1
         self._scene_keys = tuple(cfg.scenes.keys())
+        self._preset_keys = cfg.presets.ordered_ids
         self._wb_keys = tuple(cfg.camera.wb_presets.keys())
         self._iso_values = tuple(e.iso for e in cfg.camera.iso_gain_map)
         self._shutter_values = cfg.camera.shutter_presets_us
@@ -139,6 +152,7 @@ class RetroCamApp:
             self._go_back()
             return
         if ev.kind == "click" and ev.pos is not None:
+            self._last_click_pos = ev.pos
             for hb in reversed(self._hitboxes):
                 if hb.rect.collidepoint(ev.pos):
                     self._dispatch_action(hb.action, hb.payload)
@@ -170,7 +184,7 @@ class RetroCamApp:
         if key == "q":
             self._running = False
         elif key == "space":
-            if self.state.screen in (AppScreen.LIVE, AppScreen.MANUAL, AppScreen.QUICK_MENU):
+            if self.state.screen in (AppScreen.LIVE, AppScreen.MANUAL, AppScreen.QUICK_MENU, AppScreen.PRESETS):
                 self.state.transition(AppScreen.LIVE)
                 self._trigger_shutter()
         elif key == "escape":
@@ -196,6 +210,12 @@ class RetroCamApp:
             self.apply_camera_controls()
         elif key == "l":
             self._cycle_look(1)
+        elif key == "p":
+            self.state.transition(
+                AppScreen.LIVE if self.state.screen == AppScreen.PRESETS else AppScreen.PRESETS
+            )
+        elif key == "t":
+            self.state.theme_mode = "light" if self.state.theme_mode == "dark" else "dark"
         elif key in ("up", "down", "left", "right", "enter"):
             self._handle_dpad_key(key)
 
@@ -235,6 +255,17 @@ class RetroCamApp:
                 self.state.gallery_index = min(len(photos) - 1, self.state.gallery_index + 1)
             elif key == "enter":
                 self.state.gallery_fullscreen = not self.state.gallery_fullscreen
+        elif self.state.screen == AppScreen.PRESETS:
+            if key == "left":
+                self.state.preset_scroll = max(0, self.state.preset_scroll - 1)
+            elif key == "right":
+                self.state.preset_scroll += 1
+            elif key == "up":
+                self.state.look_strength = round(min(1.0, self.state.look_strength + 0.05), 2)
+            elif key == "down":
+                self.state.look_strength = round(max(0.0, self.state.look_strength - 0.05), 2)
+            elif key == "enter":
+                self.state.transition(AppScreen.LIVE)
 
     def _handle_wheel(self, delta: int) -> None:
         if delta == 0:
@@ -249,6 +280,8 @@ class RetroCamApp:
             self._cycle_quick_tile(self.state.quick_focus, step)
         elif self.state.screen == AppScreen.SETTINGS:
             self.state.settings_scroll = max(0, self.state.settings_scroll - step)
+        elif self.state.screen == AppScreen.PRESETS:
+            self.state.look_strength = round(max(0.0, min(1.0, self.state.look_strength + 0.05 * step)), 2)
         elif self.state.screen == AppScreen.GALLERY:
             if self.state.gallery_fullscreen:
                 photos = self.db.list_photos(limit=200)
@@ -273,6 +306,47 @@ class RetroCamApp:
             self.state.timer_sec = TIMER_OPTIONS[(idx + 1) % len(TIMER_OPTIONS)]
         elif action == "open_quick":
             self.state.transition(AppScreen.QUICK_MENU)
+        elif action == "open_presets":
+            self.state.transition(AppScreen.PRESETS)
+        elif action == "toggle_theme":
+            self.state.theme_mode = "light" if self.state.theme_mode == "dark" else "dark"
+            self.state.set_toast(f"Theme: {self.state.theme_mode.title()} Mode", 1.8)
+        elif action == "toggle_frames":
+            self.state.frames_enabled = not self.state.frames_enabled
+            self.state.polaroid_frame = self.state.frames_enabled
+        elif action == "toggle_artifacts":
+            self.state.artifacts_enabled = not self.state.artifacts_enabled
+        elif action == "reset_pack":
+            self.state.pack_shots_left = self.state.pack_capacity
+            self.state.set_toast("Fresh film pack loaded (8/8)", 1.8)
+        elif action == "preset_group":
+            self.state.preset_group = str(payload)
+            self.state.preset_scroll = 0
+        elif action == "preset_page":
+            self.state.preset_scroll = max(0, self.state.preset_scroll + int(payload))
+        elif action == "preset_select":
+            pid = str(payload)
+            if pid in self.cfg.presets.presets:
+                self.state.look_id = pid
+        elif action == "preset_toggle_fav":
+            pid = str(payload)
+            if pid in self.state.favorites:
+                if len(self.state.favorites) > 1:
+                    self.state.favorites.remove(pid)
+                else:
+                    self.state.set_toast("Keep at least 1 favorite")
+            else:
+                max_f = self.cfg.presets.max_favorites
+                if len(self.state.favorites) >= max_f:
+                    self.state.set_toast(f"Max {max_f} favorites; unstar one first")
+                else:
+                    self.state.favorites.append(pid)
+        elif action == "preset_strength_slider":
+            slider_rect = payload
+            if self._last_click_pos is not None and slider_rect.width > 0:
+                frac = (self._last_click_pos[0] - slider_rect.x) / float(slider_rect.width)
+                snapped = round(max(0.0, min(1.0, frac)) * 20.0) / 20.0
+                self.state.look_strength = snapped
         elif action == "open_full_menu":
             self.state.transition(AppScreen.FULL_MENU)
         elif action == "open_settings":
@@ -306,7 +380,7 @@ class RetroCamApp:
             self.state.menu_row = 0
         elif action == "menu_select":
             self.state.menu_row = int(payload)
-            if self.state.menu_tab == 3 and self.state.menu_row == 3:
+            if self.state.menu_tab == 3 and self.state.menu_row == 4:
                 self.state.transition(AppScreen.SETTINGS)
         elif action == "menu_adj":
             row_key, delta, idx = payload
@@ -333,6 +407,8 @@ class RetroCamApp:
                 self.state.gallery_index = (self.state.gallery_index + int(payload)) % len(photos)
         elif action == "gallery_toggle_info":
             self.state.gallery_show_info = not self.state.gallery_show_info
+        elif action == "gallery_replay_dev":
+            self.state.developing_until_mono = time.monotonic() + self.state.developing_duration_sec
         elif action == "gallery_grid":
             self.state.gallery_fullscreen = False
             self.state.gallery_show_info = False
@@ -390,8 +466,11 @@ class RetroCamApp:
         self.apply_camera_controls()
 
     def _cycle_look(self, step: int) -> None:
-        idx = LOOK_IDS.index(self.state.look_id) if self.state.look_id in LOOK_IDS else 0
-        self.state.look_id = LOOK_IDS[(idx + step) % len(LOOK_IDS)]
+        keys = tuple(self.state.favorites) if self.state.favorites else self._preset_keys
+        if not keys:
+            keys = ("none",)
+        idx = keys.index(self.state.look_id) if self.state.look_id in keys else -1
+        self.state.look_id = keys[(idx + step) % len(keys)]
 
     def _cycle_quick_tile(self, idx: int, step: int) -> None:
         if idx == 0:
@@ -445,11 +524,18 @@ class RetroCamApp:
             self.state.mild_sharpen = not self.state.mild_sharpen
             self.apply_camera_controls()
         elif key == "look":
-            self._cycle_look(step)
+            keys = self._preset_keys
+            idx = keys.index(self.state.look_id) if self.state.look_id in keys else 0
+            self.state.look_id = keys[(idx + step) % len(keys)]
         elif key == "look_strength":
             self._cycle_quick_tile(2, step)
         elif key == "polaroid_frame":
-            self.state.polaroid_frame = not self.state.polaroid_frame
+            self.state.frames_enabled = not self.state.frames_enabled
+            self.state.polaroid_frame = self.state.frames_enabled
+        elif key == "artifacts":
+            self.state.artifacts_enabled = not self.state.artifacts_enabled
+        elif key == "theme":
+            self.state.theme_mode = "light" if self.state.theme_mode == "dark" else "dark"
         elif key == "live_preview":
             self.state.live_look_preview = not self.state.live_look_preview
         elif key == "date_stamp":
@@ -467,8 +553,17 @@ class RetroCamApp:
             self.state.transition(AppScreen.SETTINGS)
 
     def _activate_setting(self, key: str) -> None:
-        if key == "date_stamp":
+        if key == "theme":
+            self.state.theme_mode = "light" if self.state.theme_mode == "dark" else "dark"
+        elif key == "date_stamp":
             self.state.date_stamp = not self.state.date_stamp
+        elif key == "frames":
+            self.state.frames_enabled = not self.state.frames_enabled
+            self.state.polaroid_frame = self.state.frames_enabled
+        elif key == "artifacts":
+            self.state.artifacts_enabled = not self.state.artifacts_enabled
+        elif key == "pack_counter":
+            self.state.pack_counter_enabled = not self.state.pack_counter_enabled
         elif key == "image_size":
             i = IMAGE_SIZES.index(self.state.image_size) if self.state.image_size in IMAGE_SIZES else 0
             self.state.image_size = IMAGE_SIZES[(i + 1) % len(IMAGE_SIZES)]
@@ -477,7 +572,7 @@ class RetroCamApp:
         elif key == "save_orig":
             self.state.save_original = not self.state.save_original
         elif key == "look":
-            self._cycle_look(1)
+            self.state.transition(AppScreen.PRESETS)
         elif key == "rotation":
             self.state.rotation_deg = 0 if self.state.rotation_deg == 180 else 180
             self.camera.set_rotation(self.state.rotation_deg)
@@ -581,6 +676,18 @@ class RetroCamApp:
                 )
                 still = self.camera.capture_still(save_dng=self.state.save_dng, dng_temp_path=dng_tmp)
                 self.state.shutter_flash_until = time.monotonic() + 0.08
+                seed = self._rng.randint(1, 0x7FFFFFFF)
+                pdef = self.cfg.presets.presets.get(self.state.look_id)
+                if pdef is not None and pdef.pack_counter and self.state.pack_counter_enabled:
+                    if self.state.pack_shots_left > 1:
+                        self.state.pack_shots_left -= 1
+                    else:
+                        # Auto-reload cosmetic counter seamlessly (never blocks shooting!)
+                        self.state.pack_shots_left = self.state.pack_capacity
+                if pdef is not None and pdef.developing_anim:
+                    self.state.recent_instant_rel_paths[paths.rel_path] = (
+                        time.monotonic() + self.state.developing_duration_sec
+                    )
                 job = CaptureJob(
                     image_rgb=still.image_rgb,
                     metadata=still.metadata,
@@ -599,8 +706,11 @@ class RetroCamApp:
                     save_original=self.state.save_original,
                     jpeg_quality=self.cfg.camera.still.jpeg_quality,
                     enqueue_upload=self.state.sync_enabled,
+                    render_seed=seed,
+                    frames_enabled=self.state.frames_enabled,
+                    artifacts_enabled=self.state.artifacts_enabled,
                     dng_temp_path=still.dng_temp_path,
-                    postprocess_hints={"polaroid_frame": self.state.polaroid_frame},
+                    postprocess_hints={"polaroid_frame": self.state.frames_enabled},
                 )
                 if not self.worker.submit(job):
                     self.state.set_toast("Save queue busy, skipped frame")

@@ -79,7 +79,7 @@ def main() -> int:
     clock = pygame.time.Clock()
 
     csv_path = args.out_dir / "soak.csv"
-    looks = ["none", "polaroid_600", "digicam_2k", "tri_x"]
+    looks = ["none", "instant600_warm", "digicam_2003", "classic_400"]
     look_i = 0
 
     t0 = time.monotonic()

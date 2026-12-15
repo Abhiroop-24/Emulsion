@@ -35,6 +35,7 @@ class PhotoRecord:
     wb_label: str
     zoom: float
     sync_status: str
+    render_seed: int = 0
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS photos (
     wb_label TEXT NOT NULL,
     zoom REAL NOT NULL,
     sync_status TEXT NOT NULL DEFAULT 'pending',
+    render_seed INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 
@@ -115,6 +117,9 @@ class StorageDB:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            cols = {str(r[1]) for r in self._conn.execute("PRAGMA table_info(photos)").fetchall()}
+            if "render_seed" not in cols:
+                self._conn.execute("ALTER TABLE photos ADD COLUMN render_seed INTEGER NOT NULL DEFAULT 0")
             # Recover any jobs left 'in_progress' after sudden power loss / SIGKILL
             self._conn.execute(
                 "UPDATE upload_queue SET status='pending', next_retry_at=0.0, updated_at=? WHERE status='in_progress'",
@@ -151,6 +156,7 @@ class StorageDB:
         wb_label: str,
         zoom: float,
         enqueue_upload: bool,
+        render_seed: int = 0,
     ) -> int:
         now = time.time()
         sync_status = "pending" if enqueue_upload else "local"
@@ -161,14 +167,14 @@ class StorageDB:
                     filename, rel_path, abs_path, thumb_path, dng_path, orig_path, sidecar_path,
                     captured_at, clock_unsynced, width, height, size_bytes, sha256,
                     look_id, look_strength, scene_mode, iso, shutter_us, ev, wb_label, zoom,
-                    sync_status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    sync_status, render_seed, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     filename, rel_path, abs_path, thumb_path, dng_path, orig_path, sidecar_path,
                     captured_at, int(clock_unsynced), width, height, size_bytes, sha256,
                     look_id, look_strength, scene_mode, iso, shutter_us, ev, wb_label, zoom,
-                    sync_status, now,
+                    sync_status, int(render_seed), now,
                 ),
             )
             photo_id = int(cur.lastrowid)
@@ -350,4 +356,5 @@ class StorageDB:
             wb_label=str(r["wb_label"]),
             zoom=float(r["zoom"]),
             sync_status=str(r["sync_status"]),
+            render_seed=int(r["render_seed"]) if "render_seed" in r.keys() else 0,
         )

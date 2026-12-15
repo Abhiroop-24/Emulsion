@@ -25,4 +25,6 @@ def load_config(config_dir: Path) -> RetroCamConfig:
     camera_raw = _load_yaml_file(config_dir / "camera.yaml")
     scenes_raw = _load_yaml_file(config_dir / "scenes.yaml")
     cal_raw = _load_yaml_file(config_dir / "calibration.yaml")
-    return validate_config_dicts(app_raw, camera_raw, scenes_raw, cal_raw)
+    presets_path = config_dir / "presets.yaml"
+    presets_raw = _load_yaml_file(presets_path) if presets_path.exists() else None
+    return validate_config_dicts(app_raw, camera_raw, scenes_raw, cal_raw, presets_raw)

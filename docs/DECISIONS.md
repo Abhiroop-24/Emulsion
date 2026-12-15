@@ -27,3 +27,13 @@
 ## D07: Boot-to-Camera Display Strategy
 - **Finding**: LightDM currently autologins `abhiroop` into `labwc` (`rpd-labwc`), occupying `/dev/dri/card0`.
 - **Decision**: Evaluate and benchmark `cage` minimal Wayland kiosk vs console `kmsdrm` in M6, keeping `/boot/firmware/nocam` as the instant escape hatch to normal desktop/console.
+
+## D08: 36-Preset Library Licensing & G'MIC `13^3` `.cube` Format
+- **Finding**: Upstream verification of `gmic.eu/color_presets/` confirmed that Pat David's `Films: Instant [Consumer]`, `Instant [Pro]`, `Black and White`, `Negative`, and `Slide [Color]` LUTs carry explicit **CC BY-SA 4.0** licensing (`RawTherapee Film Simulation Collection`). In contrast, G'MIC's `Others` pack has anonymous/unlicensed community origins (`author=0`), Stuart Sowerby's `Fuji XTrans III` lists only `©` copyright, and Juan Melara's `Print Films` lacks an explicit permissive license.
+- **Decision**: Bundle only cleared `13x13x13` `.cube` LUTs (`29` CC BY-SA 4.0 files in `assets/luts/`), exclude uncleared third-party LUT binaries, and implement Group C (`Expired / Faded`) and Group E (`Digicam 2003`, `Disposable Flash`, `Y2K Compact`) cleanly via Pat David CC BY-SA 4.0 base LUTs + original seeded RetroCam DSP (`artifacts.py`). Pre-blending identity + LUT inside `apply_lut_pillow` removes a full-res `Image.blend` pass (`6.3 ms` live preview on `214x160` + smoothscale).
+
+## D09: Strict Monochrome Modern UI with Dark/Light Modes & 3x Supersampled Icons
+- **Choice**: Replace 90s wireframe rectangles and basic line icons with frosted translucent panels (`draw_alpha_rect`), rounded pills, iOS/Leica-style monochrome switches & strength sliders, corner reticle ticks, and `3x` LANCZOS supersampled vector icons (`theme.py`), supporting live **Dark Mode** (`#000` / `#F8F8FA`) and **Light Mode** (`#F2F2F5` / `#0E0E12`) switching while keeping live video the sole color element.
+
+## D10: Deterministic Per-Photo Seed Persistence
+- **Decision**: Every still capture receives a random `render_seed` recorded in JSON sidecars (`settings.preset_seed`) and SQLite (`photos.render_seed`) so grain, chemistry streaks/blotches, light leaks, dust/scratches, and cardstock paper tooth are reproducible pixel-for-pixel.

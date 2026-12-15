@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from retrocam.config.presets_schema import PresetsCatalogue, validate_presets_dict
+
 
 class ConfigValidationError(ValueError):
     """Raised when configuration YAML files fail schema or range checks."""
@@ -21,6 +23,7 @@ class AppSettings:
     display_backend: str
     fullscreen: bool
     hide_cursor: bool
+    theme_mode: str
     data_dir: Path
     dcim_dir: Path
     log_dir: Path
@@ -37,6 +40,10 @@ class DefaultsSettings:
     date_stamp: bool
     self_timer_sec: int
     burst_count: int
+    frames_enabled: bool = True
+    artifacts_enabled: bool = True
+    pack_counter_enabled: bool = True
+    live_look_preview: bool = True
 
 
 @dataclass(frozen=True)
@@ -128,6 +135,7 @@ class RetroCamConfig:
     camera: CameraSettings
     scenes: dict[str, SceneDefinition]
     calibration: CalibrationSettings
+    presets: PresetsCatalogue
 
 
 def _require_dict(obj: Any, ctx: str) -> dict[str, Any]:
@@ -174,6 +182,7 @@ def validate_config_dicts(
     camera_raw: dict[str, Any],
     scenes_raw: dict[str, Any],
     calibration_raw: dict[str, Any],
+    presets_raw: dict[str, Any] | None = None,
 ) -> RetroCamConfig:
     """Validate raw parsed YAML dictionaries into a typed RetroCamConfig."""
     app_sec = _require_dict(app_raw.get("app"), "app")
@@ -189,6 +198,7 @@ def validate_config_dicts(
         display_backend=_require_str(app_sec, "display_backend", "app", ("sdl", "headless", "spi_fb")),
         fullscreen=_require_bool(app_sec, "fullscreen", "app"),
         hide_cursor=_require_bool(app_sec, "hide_cursor", "app"),
+        theme_mode=_require_str({"theme_mode": app_sec.get("theme_mode", "dark")}, "theme_mode", "app", ("dark", "light")),
         data_dir=Path(_require_str(app_sec, "data_dir", "app")),
         dcim_dir=Path(_require_str(app_sec, "dcim_dir", "app")),
         log_dir=Path(_require_str(app_sec, "log_dir", "app")),
@@ -206,6 +216,10 @@ def validate_config_dicts(
         date_stamp=_require_bool(def_sec, "date_stamp", "defaults"),
         self_timer_sec=_require_int(def_sec, "self_timer_sec", 0, 30, "defaults"),
         burst_count=_require_int(def_sec, "burst_count", 1, 5, "defaults"),
+        frames_enabled=bool(def_sec.get("frames_enabled", True)),
+        artifacts_enabled=bool(def_sec.get("artifacts_enabled", True)),
+        pack_counter_enabled=bool(def_sec.get("pack_counter_enabled", True)),
+        live_look_preview=bool(def_sec.get("live_look_preview", True)),
     )
     if defaults_settings.self_timer_sec not in (0, 2, 10):
         raise ConfigValidationError("defaults.self_timer_sec must be 0, 2, or 10")
@@ -345,6 +359,13 @@ def validate_config_dicts(
         hot_pixel_threshold_ratio=_require_float(cal_sec, "hot_pixel_threshold_ratio", 2.0, 20.0, "calibration"),
     )
 
+    if presets_raw is None:
+        presets_cat = validate_presets_dict({
+            "presets": [{"id": "none", "label": "Natural", "short_label": "NATURAL", "group": "Neutral", "group_code": "", "description": "Default"}],
+        })
+    else:
+        presets_cat = validate_presets_dict(presets_raw)
+
     return RetroCamConfig(
         app=app_settings,
         defaults=defaults_settings,
@@ -352,4 +373,5 @@ def validate_config_dicts(
         camera=camera_settings,
         scenes=scenes,
         calibration=cal_settings,
+        presets=presets_cat,
     )

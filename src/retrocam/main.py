@@ -56,7 +56,7 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
     saved: list[Path] = []
     try:
         # Create two fixture gallery photos so Gallery & thumbnail preview look realistic
-        for idx, (look_id, scene_mode) in enumerate([("polaroid_600", "auto"), ("digicam_2k", "landscape")]):
+        for idx, (look_id, scene_mode) in enumerate([("instant600_warm", "auto"), ("digicam_2003", "landscape")]):
             res = cam.capture_still(save_dng=False)
             dt = datetime(2026, 12, 15, 19, 30 + idx, 0)
             paths = allocate_photo_paths(mgr.dcim_dir, mgr.thumbs_dir, now=dt, clock_synced=True)
@@ -89,10 +89,20 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
         app.step_once(canvas)
         saved.extend(disp.save_pair(out_dir, "01_live"))
 
-        # 2. Quick Menu (Fn)
+        # 2. Quick Menu (Fn) + Preset Carousel (Dark + Light)
         app.state.transition(AppScreen.QUICK_MENU)
         app.step_once(canvas)
         saved.extend(disp.save_pair(out_dir, "02_quick_menu"))
+
+        app.state.look_id = "instant600_warm"
+        app.state.transition(AppScreen.PRESETS)
+        app.step_once(canvas)
+        saved.extend(disp.save_pair(out_dir, "02b_presets_dark"))
+
+        app.state.theme_mode = "light"
+        app.step_once(canvas)
+        saved.extend(disp.save_pair(out_dir, "02c_presets_light"))
+        app.state.theme_mode = "dark"
 
         # 3. Full Menu
         app.state.transition(AppScreen.FULL_MENU)
@@ -128,10 +138,19 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
         app.state.gallery_fullscreen = False
         app.state.gallery_show_info = False
 
-        # 7. Settings + Error Toast
+        # 7. Settings (Dark & Light) + Light Live + Error Toast
         app.state.transition(AppScreen.SETTINGS)
         app.step_once(canvas)
         saved.extend(disp.save_pair(out_dir, "08_settings"))
+
+        app.state.theme_mode = "light"
+        app.step_once(canvas)
+        saved.extend(disp.save_pair(out_dir, "08b_settings_light"))
+
+        app.state.transition(AppScreen.LIVE)
+        app.step_once(canvas)
+        saved.extend(disp.save_pair(out_dir, "01b_live_light"))
+        app.state.theme_mode = "dark"
 
         app.state.transition(AppScreen.LIVE)
         app.state.set_toast("LOW POWER: undervoltage detected!", 10.0)

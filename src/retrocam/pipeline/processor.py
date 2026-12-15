@@ -62,6 +62,9 @@ class CaptureJob:
     save_original: bool
     jpeg_quality: int
     enqueue_upload: bool
+    render_seed: int = 2026
+    frames_enabled: bool = True
+    artifacts_enabled: bool = True
     dng_temp_path: Path | None = None
     postprocess_hints: dict[str, Any] = field(default_factory=dict)
 
@@ -204,7 +207,12 @@ class ProcessingWorker:
         job.image_rgb = np.empty((0,), dtype=np.uint8)
 
         # 5. Mild sharpening is applied in VideoCore IV ISP hardware via Sharpness control (0ms CPU).
-        # 6. Look / effects / Polaroid frame / date stamp
+        # 6. Preset / LUT / seeded artifacts / procedural frame / stamp
+        jpeg_quality = job.jpeg_quality
+        preset = self._cfg.presets.presets.get(job.look_id)
+        if preset is not None and preset.jpeg_quality_override is not None:
+            jpeg_quality = int(preset.jpeg_quality_override)
+
         if self._look_hook is not None:
             try:
                 img = self._look_hook(
@@ -213,7 +221,11 @@ class ProcessingWorker:
                     job.look_strength,
                     job.captured_dt,
                     job.date_stamp,
-                    polaroid_frame=bool(job.postprocess_hints.get("polaroid_frame", True)),
+                    seed=job.render_seed,
+                    frames_enabled=job.frames_enabled,
+                    artifacts_enabled=job.artifacts_enabled,
+                    polaroid_frame=job.frames_enabled,
+                    catalogue=self._cfg.presets,
                 )
             except TypeError:
                 img = self._look_hook(
@@ -235,7 +247,7 @@ class ProcessingWorker:
             iso=iso,
         )
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=job.jpeg_quality, optimize=False, exif=exif_bytes)
+        img.save(buf, format="JPEG", quality=jpeg_quality, optimize=False, exif=exif_bytes)
         jpg_bytes = buf.getvalue()
         atomic_write_bytes(job.paths.jpeg_path, jpg_bytes)
 
@@ -271,6 +283,10 @@ class ProcessingWorker:
                 "scene_mode": job.scene_mode,
                 "look": job.look_id,
                 "look_strength": job.look_strength,
+                "preset_seed": job.render_seed,
+                "frames_enabled": job.frames_enabled,
+                "artifacts_enabled": job.artifacts_enabled,
+                "jpeg_quality": jpeg_quality,
                 "date_stamp": job.date_stamp,
                 "image_size": job.image_size,
                 "ev": job.ev,
@@ -320,6 +336,7 @@ class ProcessingWorker:
             wb_label=job.wb_label,
             zoom=job.zoom,
             enqueue_upload=job.enqueue_upload,
+            render_seed=job.render_seed,
         )
 
         self.last_saved_path = job.paths.jpeg_path

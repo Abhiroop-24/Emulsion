@@ -1,4 +1,4 @@
-"""Explicit UI state machine and camera settings state."""
+"""Explicit UI state machine, preset carousel navigation, and Dark/Light theme state."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ class AppScreen(str, Enum):
     LIVE = "live"
     QUICK_MENU = "quick_menu"
     FULL_MENU = "full_menu"
+    PRESETS = "presets"
     MANUAL = "manual"
     GALLERY = "gallery"
     SETTINGS = "settings"
@@ -20,22 +21,22 @@ class AppScreen(str, Enum):
 
 LOOK_IDS: tuple[str, ...] = (
     "none",
-    "tri_x",
-    "bw_high",
-    "polaroid_600",
-    "polaroid_exp",
-    "faded_film",
-    "digicam_2k",
+    "instant600_warm",
+    "peel_classic",
+    "peel_bw_665",
+    "expired_instant",
+    "classic_400",
+    "digicam_2003",
 )
 
 LOOK_LABELS: dict[str, str] = {
-    "none": "NONE",
-    "tri_x": "TRI-X",
-    "bw_high": "B&W HC",
-    "polaroid_600": "POLA 600",
-    "polaroid_exp": "POLA EXP",
-    "faded_film": "FADED",
-    "digicam_2k": "DIGI 2K",
+    "none": "NATURAL",
+    "instant600_warm": "600 WARM",
+    "peel_classic": "PEEL CLS",
+    "peel_bw_665": "B&W 665",
+    "expired_instant": "EXP INST",
+    "classic_400": "CLSC 400",
+    "digicam_2003": "DIGI 03",
 }
 
 METERING_LABELS: dict[int, str] = {
@@ -43,6 +44,16 @@ METERING_LABELS: dict[int, str] = {
     1: "SPOT",
     2: "MTRX",
 }
+
+PRESET_GROUPS: tuple[tuple[str, str], ...] = (
+    ("FAV", "FAV"),
+    ("ALL", "ALL"),
+    ("A", "A·INST"),
+    ("B", "B·B&W"),
+    ("C", "C·FADE"),
+    ("D", "D·FILM"),
+    ("E", "E·DIGI"),
+)
 
 IMAGE_SIZES: tuple[str, ...] = ("5mp", "2mp", "vga")
 TIMER_OPTIONS: tuple[int, ...] = (0, 2, 10)
@@ -55,6 +66,9 @@ KELVIN_STEPS: tuple[int, ...] = (2800, 3200, 3800, 4500, 5200, 5600, 6500, 7500)
 class UiState:
     screen: AppScreen = AppScreen.LIVE
     previous_screen: AppScreen = AppScreen.LIVE
+
+    # Modern monochrome theme: "dark" | "light"
+    theme_mode: str = "dark"
 
     # Exposure & camera controls
     mode: str = "auto"  # "auto" | "manual" | "scene"
@@ -69,10 +83,15 @@ class UiState:
     mild_sharpen: bool = True
     rotation_deg: int = 180
 
-    # Capture options & looks
+    # Preset Library & capture options
     look_id: str = "none"
     look_strength: float = 1.0
+    frames_enabled: bool = True
+    artifacts_enabled: bool = True
     polaroid_frame: bool = True
+    pack_counter_enabled: bool = True
+    pack_shots_left: int = 8
+    pack_capacity: int = 8
     live_look_preview: bool = True
     date_stamp: bool = False
     image_size: str = "5mp"
@@ -83,6 +102,18 @@ class UiState:
     calibration_enabled: bool = True
     sync_enabled: bool = False
 
+    # Preset Picker Carousel state
+    preset_group: str = "ALL"  # FAV | ALL | A | B | C | D | E
+    preset_scroll: int = 0
+    favorites: list[str] = field(default_factory=lambda: [
+        "instant600_warm",
+        "peel_classic",
+        "peel_bw_665",
+        "expired_instant",
+        "classic_400",
+        "digicam_2003",
+    ])
+
     # Menu navigation indices
     quick_focus: int = 0
     menu_tab: int = 0
@@ -92,12 +123,15 @@ class UiState:
     settings_scroll: int = 0
     confirm_shutdown: bool = False
 
-    # Gallery state
+    # Gallery & instant developing reveal animation state
     gallery_index: int = 0
     gallery_page: int = 0
     gallery_fullscreen: bool = False
     gallery_show_info: bool = False
     gallery_confirm_delete: bool = False
+    developing_until_mono: float = 0.0
+    developing_duration_sec: float = 6.5
+    recent_instant_rel_paths: dict[str, float] = field(default_factory=dict)
 
     # Transient capture / overlay / error state
     countdown_active: bool = False
