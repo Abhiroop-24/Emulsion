@@ -216,8 +216,9 @@ def apply_flatfield(img_rgb: np.ndarray, cfg: CalibrationSettings) -> np.ndarray
         strip = 486
         for y0 in range(0, h, strip):
             y1 = min(h, y0 + strip)
-            w_s = work[y0:y1].astype(np.uint16)
-            g_s = np.uint16(256) + gain_delta_full[y0:y1]
+            # Use uint32 because 255 * 511 = 130305 overflows uint16 (65535)
+            w_s = work[y0:y1].astype(np.uint32)
+            g_s = np.uint32(256) + gain_delta_full[y0:y1]
             res = (w_s * g_s + 128) >> 8
             np.clip(res, 0, 255, out=res)
             out[y0:y1] = res.astype(np.uint8)

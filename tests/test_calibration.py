@@ -50,3 +50,11 @@ def test_hot_pixel_mitigation_repairs_isolated_spike() -> None:
     repaired, count = suppress_hot_pixels(frame, threshold_ratio=4.0)
     assert count == 1
     assert repaired[20, 30].tolist() == [50, 50, 50]
+
+
+def test_flatfield_preserves_white_highlights_without_overflow() -> None:
+    cfg = load_config(REPO_ROOT / "config").calibration
+    white = np.full((120, 160, 3), 255, dtype=np.uint8)
+    corrected = apply_flatfield(white, cfg)
+    assert int(corrected.min()) == 255
+    assert int(corrected.max()) == 255

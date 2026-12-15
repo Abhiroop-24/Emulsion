@@ -1,0 +1,131 @@
+"""Explicit UI state machine and camera settings state."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+import time
+
+
+class AppScreen(str, Enum):
+    LIVE = "live"
+    QUICK_MENU = "quick_menu"
+    FULL_MENU = "full_menu"
+    MANUAL = "manual"
+    GALLERY = "gallery"
+    SETTINGS = "settings"
+    CAPTURING = "capturing"
+    ERROR = "error"
+
+
+LOOK_IDS: tuple[str, ...] = (
+    "none",
+    "tri_x",
+    "bw_high",
+    "polaroid_600",
+    "polaroid_exp",
+    "faded_film",
+    "digicam_2k",
+)
+
+LOOK_LABELS: dict[str, str] = {
+    "none": "NONE",
+    "tri_x": "TRI-X",
+    "bw_high": "B&W HC",
+    "polaroid_600": "POLA 600",
+    "polaroid_exp": "POLA EXP",
+    "faded_film": "FADED",
+    "digicam_2k": "DIGI 2K",
+}
+
+METERING_LABELS: dict[int, str] = {
+    0: "CTR",
+    1: "SPOT",
+    2: "MTRX",
+}
+
+IMAGE_SIZES: tuple[str, ...] = ("5mp", "2mp", "vga")
+TIMER_OPTIONS: tuple[int, ...] = (0, 2, 10)
+BURST_OPTIONS: tuple[int, ...] = (1, 3, 5)
+EV_STEPS: tuple[float, ...] = (-2.0, -1.7, -1.3, -1.0, -0.7, -0.3, 0.0, 0.3, 0.7, 1.0, 1.3, 1.7, 2.0)
+KELVIN_STEPS: tuple[int, ...] = (2800, 3200, 3800, 4500, 5200, 5600, 6500, 7500)
+
+
+@dataclass
+class UiState:
+    screen: AppScreen = AppScreen.LIVE
+    previous_screen: AppScreen = AppScreen.LIVE
+
+    # Exposure & camera controls
+    mode: str = "auto"  # "auto" | "manual" | "scene"
+    scene_key: str = "auto"
+    iso: int = 100
+    shutter_us: int = 16667
+    ev: float = 0.0
+    wb_preset: str = "auto"
+    wb_kelvin: int | None = None
+    metering_mode: int = 0
+    zoom: float = 1.0
+    mild_sharpen: bool = True
+    rotation_deg: int = 180
+
+    # Capture options & looks
+    look_id: str = "none"
+    look_strength: float = 1.0
+    live_look_preview: bool = True
+    date_stamp: bool = False
+    image_size: str = "5mp"
+    save_dng: bool = False
+    save_original: bool = False
+    timer_sec: int = 0
+    burst_count: int = 1
+    calibration_enabled: bool = True
+    sync_enabled: bool = False
+
+    # Menu navigation indices
+    quick_focus: int = 0
+    menu_tab: int = 0
+    menu_row: int = 0
+    manual_dial: int = 0
+    settings_row: int = 0
+    settings_scroll: int = 0
+    confirm_shutdown: bool = False
+
+    # Gallery state
+    gallery_index: int = 0
+    gallery_page: int = 0
+    gallery_fullscreen: bool = False
+    gallery_show_info: bool = False
+    gallery_confirm_delete: bool = False
+
+    # Transient capture / overlay / error state
+    countdown_active: bool = False
+    countdown_end_mono: float = 0.0
+    countdown_remaining: int = 0
+    burst_remaining: int = 0
+    shutter_flash_until: float = 0.0
+    processing_pending: int = 0
+    toast_message: str | None = None
+    toast_until: float = 0.0
+    fatal_error: str | None = None
+    hover_pos: tuple[int, int] | None = None
+
+    # Live telemetry snapshots
+    live_iso: int = 100
+    live_shutter_us: int = 16667
+    live_fps: float = 0.0
+
+    def transition(self, next_screen: AppScreen) -> None:
+        if next_screen != self.screen:
+            if self.screen not in (AppScreen.CAPTURING, AppScreen.ERROR):
+                self.previous_screen = self.screen
+            self.screen = next_screen
+
+    def set_toast(self, message: str, duration_sec: float = 3.0) -> None:
+        self.toast_message = message
+        self.toast_until = time.monotonic() + duration_sec
+
+    def active_toast(self) -> str | None:
+        if self.toast_message and time.monotonic() < self.toast_until:
+            return self.toast_message
+        return None
