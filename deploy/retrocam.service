@@ -1,0 +1,29 @@
+[Unit]
+Description=RetroCam Fullscreen Digital Camera
+After=systemd-user-sessions.service seatd.service dev-dri-card0.device local-fs.target systemd-timesyncd.service
+Wants=seatd.service dev-dri-card0.device
+Conflicts=getty@tty1.service plymouth-quit.service
+After=plymouth-quit.service
+ConditionPathExists=!/boot/firmware/nocam
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=abhiroop
+Group=abhiroop
+SupplementaryGroups=video render input tty
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+WorkingDirectory=/home/abhiroop/retrocam
+ExecStart=/home/abhiroop/retrocam/deploy/launch_retrocam.sh
+Restart=always
+RestartSec=2
+RestartPreventExitStatus=0
+WatchdogSec=25s
+TimeoutStopSec=10s
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

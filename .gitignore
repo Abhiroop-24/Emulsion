@@ -12,6 +12,8 @@ build/
 *.db-wal
 *.db-shm
 *.tmp
+core
+core.*
 artifacts/
 dcim_test/
 secrets/

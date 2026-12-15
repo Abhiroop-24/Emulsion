@@ -22,7 +22,7 @@ from retrocam.display import DisplayBackend
 from retrocam.input import InputEvent, InputSource
 from retrocam.pipeline import CaptureJob, ProcessingWorker, compute_luma_histogram, next_zoom
 from retrocam.storage import StorageDB, StorageManager, allocate_photo_paths
-from retrocam.system import SystemMonitor, SystemStats, execute_safe_shutdown
+from retrocam.system import SystemMonitor, SystemStats, execute_safe_shutdown, sd_notify
 from retrocam.ui import (
     AppScreen,
     BURST_OPTIONS,
@@ -694,10 +694,16 @@ class RetroCamApp:
         canvas = pygame.Surface(self.display.logical_size)
         clock = pygame.time.Clock()
         t0 = time.monotonic()
+        last_wdog = t0
+        sd_notify("READY=1\nSTATUS=RetroCam live")
         try:
             while self._running:
-                if max_seconds is not None and (time.monotonic() - t0) >= max_seconds:
+                now_m = time.monotonic()
+                if max_seconds is not None and (now_m - t0) >= max_seconds:
                     break
+                if now_m - last_wdog >= 5.0:
+                    sd_notify("WATCHDOG=1")
+                    last_wdog = now_m
                 try:
                     self.step_once(canvas)
                 except Exception as exc:
@@ -705,6 +711,7 @@ class RetroCamApp:
                     self.state.set_toast(f"Recovered error: {exc}")
                 clock.tick(self.cfg.app.target_fps)
         finally:
+            sd_notify("STOPPING=1")
             self.stop()
 
     def wait_capture_idle(self, timeout: float = 10.0) -> bool:
