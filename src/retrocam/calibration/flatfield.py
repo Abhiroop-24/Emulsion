@@ -169,6 +169,34 @@ def suppress_hot_pixels(img_rgb: np.ndarray, threshold_ratio: float = 4.0) -> tu
     return out, count
 
 
+_GAIN_CACHE: dict[tuple[Any, ...], np.ndarray] = {}
+
+
+def _get_cached_gain_delta_u8(h: int, w: int, cfg: CalibrationSettings) -> np.ndarray:
+    key = (
+        h,
+        w,
+        cfg.mode,
+        round(cfg.strength, 4),
+        round(cfg.max_gain, 4),
+        tuple(sorted((k, v) for k, v in cfg.radial_coeffs_rgb.items())),
+        cfg.grid_r is not None,
+    )
+    cached = _GAIN_CACHE.get(key)
+    if cached is not None:
+        return cached
+    gain_lr = build_gain_map_lowres(h, w, cfg)
+    q_lr = np.clip((gain_lr - 1.0) * 256.0 + 0.5, 0, 255).astype(np.uint8)
+    gain_delta_full = np.asarray(
+        Image.fromarray(q_lr).resize((w, h), Image.Resampling.BILINEAR),
+        dtype=np.uint8,
+    )
+    if len(_GAIN_CACHE) >= 2:
+        _GAIN_CACHE.clear()
+    _GAIN_CACHE[key] = gain_delta_full
+    return gain_delta_full
+
+
 def apply_flatfield(img_rgb: np.ndarray, cfg: CalibrationSettings) -> np.ndarray:
     """Apply memory-bounded flat-field gain correction + optional hot-pixel repair."""
     if not cfg.enabled or cfg.mode == "off" or cfg.strength <= 0.0:
@@ -179,18 +207,13 @@ def apply_flatfield(img_rgb: np.ndarray, cfg: CalibrationSettings) -> np.ndarray
         work, _ = suppress_hot_pixels(work, cfg.hot_pixel_threshold_ratio)
 
     h, w, _ = work.shape
-    gain_lr = build_gain_map_lowres(h, w, cfg)
 
     # Quantize gain in Q8 fixed-point [256 .. 511] (covers up to 1.996x) for fast uint16 strip multiply
     # Clamp max_gain in fixed-point path via float fallback only if max_gain >= 1.99
     if cfg.max_gain < 1.99:
-        q_lr = np.clip((gain_lr - 1.0) * 256.0 + 0.5, 0, 255).astype(np.uint8)
-        gain_delta_full = np.asarray(
-            Image.fromarray(q_lr).resize((w, h), Image.Resampling.BILINEAR),
-            dtype=np.uint8,
-        )
+        gain_delta_full = _get_cached_gain_delta_u8(h, w, cfg)
         out = np.empty_like(work)
-        strip = 243
+        strip = 486
         for y0 in range(0, h, strip):
             y1 = min(h, y0 + strip)
             w_s = work[y0:y1].astype(np.uint16)
@@ -200,6 +223,7 @@ def apply_flatfield(img_rgb: np.ndarray, cfg: CalibrationSettings) -> np.ndarray
             out[y0:y1] = res.astype(np.uint8)
         return out
 
+    gain_lr = build_gain_map_lowres(h, w, cfg)
     max_delta = max(cfg.max_gain - 1.0, 1e-4)
     q_lr = np.clip(((gain_lr - 1.0) / max_delta) * 255.0 + 0.5, 0, 255).astype(np.uint8)
     gain_full_u8 = np.asarray(

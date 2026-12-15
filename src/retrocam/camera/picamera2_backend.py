@@ -108,7 +108,8 @@ class Picamera2Backend:
             from picamera2 import Picamera2  # type: ignore
 
             tuning = None
-            if self._settings.tuning_file.exists():
+            default_tuning = Path("/usr/share/libcamera/ipa/rpi/vc4/ov5647.json")
+            if self._settings.tuning_file.exists() and self._settings.tuning_file != default_tuning:
                 tuning = Picamera2.load_tuning_file(str(self._settings.tuning_file))
 
             cam = Picamera2(tuning=tuning) if tuning is not None else Picamera2()
