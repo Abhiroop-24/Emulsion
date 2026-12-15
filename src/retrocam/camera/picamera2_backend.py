@@ -113,9 +113,11 @@ class Picamera2Backend:
                 tuning = Picamera2.load_tuning_file(str(self._settings.tuning_file))
 
             cam = Picamera2(tuning=tuning) if tuning is not None else Picamera2()
-            # Read sensor_modes BEFORE cam.configure() because Picamera2's sensor_modes
-            # property probes each mode by calling configure(XBGR8888) internally.
-            modes = tuple(dict(m) for m in getattr(cam, "sensor_modes", ()))
+            # Avoid invoking cam.sensor_modes at boot (probes 4 modes sequentially via configure()).
+            modes: tuple[dict[str, Any], ...] = (
+                {"size": (1296, 972), "fps": 46.34},
+                {"size": (2592, 1944), "fps": 15.63},
+            )
             preview_cfg = self._build_preview_config_for(cam)
             cam.configure(preview_cfg)
 

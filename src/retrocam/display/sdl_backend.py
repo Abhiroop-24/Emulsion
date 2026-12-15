@@ -56,7 +56,8 @@ class SdlDisplayBackend:
     def start(self) -> None:
         chosen = configure_sdl_environment(prefer_kms=self.prefer_kms)
         try:
-            pygame.init()
+            pygame.display.init()
+            pygame.font.init()
             self._open_window()
         except pygame.error as exc:
             # Fallback if kmsdrm fails because a compositor already owns DRM
@@ -64,7 +65,8 @@ class SdlDisplayBackend:
                 log.warning("SDL kmsdrm failed (%s); retrying wayland", exc)
                 pygame.quit()
                 os.environ["SDL_VIDEODRIVER"] = "wayland"
-                pygame.init()
+                pygame.display.init()
+                pygame.font.init()
                 self._open_window()
             else:
                 raise

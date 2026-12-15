@@ -24,7 +24,8 @@ class HeadlessDisplayBackend:
 
     def start(self) -> None:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-        pygame.init()
+        pygame.display.init()
+        pygame.font.init()
         # Initialize tiny dummy display so pygame fonts and image conversions work
         pygame.display.set_mode(self.logical_size)
 
