@@ -707,6 +707,13 @@ class RetroCamApp:
         finally:
             self.stop()
 
+    def wait_capture_idle(self, timeout: float = 10.0) -> bool:
+        """Wait for any in-flight capture thread AND background processing worker."""
+        t = self._capture_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
+        return self.worker.wait_idle(timeout=timeout)
+
     def stop(self) -> None:
         self._running = False
         if self._capture_thread is not None and self._capture_thread.is_alive():

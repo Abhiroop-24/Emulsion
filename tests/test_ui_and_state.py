@@ -58,7 +58,7 @@ def test_ui_state_machine_and_input_flow(tmp_path: Path) -> None:
         # 'space' triggers shutter capture
         inp.push(InputEvent(kind="key", timestamp_ns=4, key="space"))
         app.step_once(canvas)
-        assert worker.wait_idle(timeout=5.0)
+        assert app.wait_capture_idle(timeout=5.0)
         assert db.count_photos() == 1
     finally:
         worker.stop()
