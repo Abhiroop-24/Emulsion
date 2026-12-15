@@ -1,9 +1,16 @@
-"""Modern strict-monochrome RetroCam UI screens (Dark & Light modes, 640x480 logical)."""
+"""RetroCam UI screens: strict monochrome design (Dark & Light), 640x480 logical canvas.
+
+Layout conventions (see ``retrocam.ui.theme`` for tokens):
+* Full screens share one header: 22 px title at x=16, actions right-aligned, a
+  hairline at y=56, content from y=64, 16 px outer margins.
+* Selected / active state is always an inverted fill; hover is a lighter surface.
+* Every hitbox is the exact rect that is drawn for it.
+"""
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
-import time
 import numpy as np
 from PIL import Image
 import pygame
@@ -21,23 +28,76 @@ from retrocam.ui.state import (
     UiState,
 )
 from retrocam.ui.theme import (
+    HEADER_H,
+    R_LG,
+    R_MD,
+    R_SM,
     HitBox,
     ThemeFonts,
     UiPalette,
+    blit_text,
+    corner_mask,
     draw_alpha_rect,
+    draw_button,
+    draw_circle,
+    draw_hairline,
     draw_icon,
     draw_panel,
+    draw_rrect,
+    draw_scrim,
     draw_slider_bar,
     draw_toggle_switch,
+    draw_vgradient,
+    fit_text,
     get_palette,
+    render_text,
+    text_width,
 )
 
 
 _ASSETS_DIR = Path(__file__).resolve().parents[3] / "assets"
 
+_W, _H = 640, 480
+_M = 16  # outer margin
+
+# Preset card geometry (4 per page)
+_CARD_W, _CARD_H = 132, 148
+_THUMB = (120, 90)
+_CARD_GAP = 8
+_CARDS_X0 = 44
+_CARDS_Y = 106
+
+_GROUP_NAMES = {"A": "Instant", "B": "B&W", "C": "Faded", "D": "Film", "E": "Digital", "": "Natural"}
+_HUD_LIGHT = (255, 255, 255)
+
+
+def _scene_label(state: UiState) -> str:
+    if state.mode == "manual":
+        return "Manual"
+    if state.scene_key == "auto":
+        return "Auto"
+    return state.scene_key.replace("_", " ").title()
+
+
+def _wb_label(state: UiState) -> str:
+    return f"{state.wb_kelvin}K" if state.wb_kelvin else state.wb_preset.replace("_", " ").title()
+
+
+def _on_off(v: bool) -> str:
+    return "On" if v else "Off"
+
+
+def _fmt_captured(rec: PhotoRecord) -> tuple[str, str]:
+    """('15 Dec 2026', '19:36') from the record timestamp, falling back to the filename."""
+    try:
+        dt = datetime.fromisoformat(rec.captured_at[:19])
+        return dt.strftime("%d %b %Y").lstrip("0"), dt.strftime("%H:%M")
+    except (ValueError, TypeError):
+        return rec.filename.rsplit(".", 1)[0], ""
+
 
 class UiRenderer:
-    """Renders all RetroCam monochrome screens in Dark & Light mode with lazy preset thumbnails."""
+    """Renders all RetroCam screens with cached thumbnails, text and shapes."""
 
     def __init__(self, cfg: RetroCamConfig) -> None:
         self.cfg = cfg
@@ -46,6 +106,11 @@ class UiRenderer:
         self._full_cache: tuple[str, pygame.Surface] | None = None
         self._preset_ref_img: Image.Image | None = None
         self._preset_thumb_cache: dict[str, pygame.Surface] = {}
+        self._hist_surf: pygame.Surface | None = None
+        self._veil: pygame.Surface | None = None
+        self._has_frame = False
+
+    # ------------------------------------------------------------------ helpers
 
     def _ensure_fonts(self) -> ThemeFonts:
         if self.fonts is None:
@@ -64,8 +129,9 @@ class UiRenderer:
             return list(all_ids)
         return [pid for pid in all_ids if self._preset_def(pid).group_code == state.preset_group]
 
-    def _get_preset_thumb_surface(self, pid: str, size: tuple[int, int] = (122, 92)) -> pygame.Surface:
-        cached = self._preset_thumb_cache.get(pid)
+    def _get_preset_thumb_surface(self, pid: str, size: tuple[int, int] = _THUMB) -> pygame.Surface:
+        key = f"{pid}:{size[0]}x{size[1]}"
+        cached = self._preset_thumb_cache.get(key)
         if cached is not None:
             return cached
         if self._preset_ref_img is None:
@@ -75,29 +141,36 @@ class UiRenderer:
                     self._preset_ref_img = im.convert("RGB")
             else:
                 from retrocam.camera.fake_backend import make_fixture_scene
-                self._preset_ref_img = Image.fromarray(make_fixture_scene(160, 120))
-        pdef = self._preset_def(pid)
+                self._preset_ref_img = Image.fromarray(make_fixture_scene(320, 240))
         thumb_im = render_preset_thumbnail(
             self._preset_ref_img,
-            pdef,
+            self._preset_def(pid),
             thumb_size=size,
             luts_dir=_ASSETS_DIR / "luts",
+            fill=True,
+            frames=False,
         )
         surf = pygame.image.frombuffer(thumb_im.tobytes(), thumb_im.size, "RGB").convert()
-        self._preset_thumb_cache[pid] = surf
+        self._preset_thumb_cache[key] = surf
         return surf
+
+    @staticmethod
+    def _hover(rect: pygame.Rect, state: UiState) -> bool:
+        return bool(state.hover_pos and rect.collidepoint(state.hover_pos))
 
     def _btn_state(self, rect: pygame.Rect, state: UiState, *, selected: bool = False, disabled: bool = False) -> str:
         if disabled:
             return "disabled"
         if selected:
             return "selected"
-        if state.hover_pos and rect.collidepoint(state.hover_pos):
+        if self._hover(rect, state):
             return "hover"
         return "normal"
 
-    def _load_thumb_surface(self, path_str: str, size: tuple[int, int]) -> pygame.Surface | None:
-        key = f"{path_str}:{size[0]}x{size[1]}"
+    def _load_thumb_surface(
+        self, path_str: str, size: tuple[int, int], *, cover: bool = False, radius: int = 0
+    ) -> pygame.Surface | None:
+        key = f"{path_str}:{size[0]}x{size[1]}:{int(cover)}:{radius}"
         cached = self._thumb_cache.get(key)
         if cached is not None:
             return cached
@@ -107,7 +180,26 @@ class UiRenderer:
         try:
             with Image.open(p) as im:
                 rgb = im.convert("RGB")
+            if cover:
+                tw, th = size
+                sw, sh = rgb.size
+                scale = max(tw / sw, th / sh)
+                rgb = rgb.resize((max(tw, int(sw * scale + 0.5)), max(th, int(sh * scale + 0.5))), Image.Resampling.BILINEAR)
+                l = (rgb.size[0] - tw) // 2
+                t = (rgb.size[1] - th) // 2
+                rgb = rgb.crop((l, t, l + tw, t + th))
+            else:
                 rgb.thumbnail(size, Image.Resampling.BILINEAR)
+            if radius > 0:
+                # bake anti-aliased rounded corners into an RGBA surface (4x supersampled mask)
+                from PIL import ImageDraw
+                mw, mh = rgb.size[0] * 4, rgb.size[1] * 4
+                mask = Image.new("L", (mw, mh), 0)
+                ImageDraw.Draw(mask).rounded_rectangle((0, 0, mw - 1, mh - 1), radius=radius * 4, fill=255)
+                rgba = rgb.convert("RGBA")
+                rgba.putalpha(mask.resize(rgb.size, Image.Resampling.LANCZOS))
+                surf = pygame.image.frombuffer(rgba.tobytes(), rgba.size, "RGBA").convert_alpha()
+            else:
                 surf = pygame.image.frombuffer(rgb.tobytes(), rgb.size, "RGB").convert()
             if len(self._thumb_cache) > 64:
                 self._thumb_cache.clear()
@@ -132,6 +224,74 @@ class UiRenderer:
         except Exception:
             return None
 
+    def _header(
+        self,
+        canvas: pygame.Surface,
+        fonts: ThemeFonts,
+        pal: UiPalette,
+        title: str,
+        subtitle: str | None = None,
+        *,
+        max_w: int = 300,
+    ) -> None:
+        r = blit_text(canvas, fonts.display, title, pal.fg, midleft=(_M, 28), max_w=max_w)
+        if subtitle:
+            blit_text(canvas, fonts.body, subtitle, pal.text_muted, midleft=(r.right + 10, 30),
+                      max_w=max(0, max_w - r.width - 10))
+        draw_hairline(canvas, pal, 0, _W, HEADER_H)
+
+    def _text_button(
+        self,
+        canvas: pygame.Surface,
+        fonts: ThemeFonts,
+        pal: UiPalette,
+        state: UiState,
+        rect: pygame.Rect,
+        label: str | None,
+        *,
+        icon: str | None = None,
+        primary: bool = False,
+        selected: bool = False,
+        disabled: bool = False,
+        radius: int | None = None,
+        font: pygame.font.Font | None = None,
+    ) -> None:
+        draw_button(
+            canvas, rect, pal, font or fonts.badge, label,
+            icon=icon, icon_size=16,
+            variant="primary" if primary else "secondary",
+            selected=selected, disabled=disabled,
+            hover=self._hover(rect, state), radius=radius,
+        )
+
+    def _dialog(
+        self,
+        canvas: pygame.Surface,
+        fonts: ThemeFonts,
+        pal: UiPalette,
+        state: UiState,
+        *,
+        icon: str,
+        title: str,
+        body: str,
+        cancel: tuple[str, str],
+        confirm: tuple[str, str],
+    ) -> list[HitBox]:
+        draw_scrim(canvas, pal)
+        dlg = pygame.Rect(150, 118, 340, 232)
+        draw_rrect(canvas, dlg, pal.surface, radius=18, border=pal.border_dim)
+        draw_circle(canvas, (dlg.centerx, dlg.y + 46), 22, pal.surface_alt)
+        draw_icon(canvas, icon, dlg.centerx, dlg.y + 46, 22, pal.fg)
+        blit_text(canvas, fonts.title, title, pal.fg, center=(dlg.centerx, dlg.y + 96), max_w=dlg.width - 40)
+        blit_text(canvas, fonts.caption, body, pal.text_sec, center=(dlg.centerx, dlg.y + 124), max_w=dlg.width - 40)
+        r_no = pygame.Rect(dlg.x + 20, dlg.bottom - 64, 142, 44)
+        r_yes = pygame.Rect(dlg.right - 162, dlg.bottom - 64, 142, 44)
+        self._text_button(canvas, fonts, pal, state, r_no, cancel[0], radius=12, font=fonts.body_bold)
+        self._text_button(canvas, fonts, pal, state, r_yes, confirm[0], primary=True, radius=12, font=fonts.body_bold)
+        return [HitBox(r_no, cancel[1]), HitBox(r_yes, confirm[1])]
+
+    # ------------------------------------------------------------------ render
+
     def render(
         self,
         canvas: pygame.Surface,
@@ -153,6 +313,7 @@ class UiRenderer:
             AppScreen.GALLERY,
             AppScreen.SETTINGS,
             AppScreen.FULL_MENU,
+            AppScreen.QUICK_MENU,
             AppScreen.PRESETS,
             AppScreen.ERROR,
         ):
@@ -185,13 +346,19 @@ class UiRenderer:
 
         toast = state.active_toast()
         if toast and state.screen != AppScreen.ERROR:
-            t_rect = pygame.Rect(130, 52, 380, 34)
-            draw_alpha_rect(canvas, t_rect, pal.scrim_rgba, radius=17)
-            pygame.draw.rect(canvas, pal.border_bright, t_rect, width=1, border_radius=17)
-            txt_s = fonts.body_bold.render(toast[:40], True, pal.fg)
-            canvas.blit(txt_s, txt_s.get_rect(center=t_rect.center))
+            self._render_toast(canvas, fonts, pal, state, toast)
 
         return hitboxes
+
+    def _render_toast(self, canvas: pygame.Surface, fonts: ThemeFonts, pal: UiPalette, state: UiState, toast: str) -> None:
+        msg = fit_text(fonts.body_bold, toast, 456)
+        w = text_width(fonts.body_bold, msg) + 40
+        over_camera = state.screen in (AppScreen.LIVE, AppScreen.CAPTURING, AppScreen.MANUAL)
+        y = 52 if over_camera else _H - 16 - 36
+        r = pygame.Rect(0, y, w, 36)
+        r.centerx = _W // 2
+        draw_rrect(canvas, r, pal.selected_bg, radius=18)
+        blit_text(canvas, fonts.body_bold, msg, pal.selected_fg, center=r.center)
 
     def _blit_live_feed(
         self,
@@ -201,22 +368,58 @@ class UiRenderer:
         pal: UiPalette,
         cam_error: str | None,
     ) -> None:
-        if live_frame is not None and live_frame.ndim == 3:
+        self._has_frame = live_frame is not None and live_frame.ndim == 3
+        if self._has_frame:
             fh, fw = live_frame.shape[:2]
             surf = pygame.image.frombuffer(memoryview(live_frame), (fw, fh), "RGB")
-            if (fw, fh) == (640, 480):
+            if (fw, fh) == (_W, _H):
                 canvas.blit(surf, (0, 0))
             else:
                 # Match canvas 32-bit pixel format before smoothscale to prevent 24-bit stride bugs
                 surf_c = surf.convert(canvas)
-                pygame.transform.smoothscale(surf_c, (640, 480), canvas)
+                pygame.transform.smoothscale(surf_c, (_W, _H), canvas)
             return
-        canvas.fill(pal.bg)
-        msg = cam_error or "INITIALIZING CAMERA..."
-        box = pygame.Rect(130, 200, 380, 76)
-        draw_panel(canvas, box, palette=pal, radius=14)
-        t = fonts.body_bold.render(msg[:38], True, pal.text_sec)
-        canvas.blit(t, t.get_rect(center=box.center))
+        canvas.fill((6, 6, 6) if pal.mode == "dark" else pal.bg)
+        msg = cam_error or "Starting camera…"
+        draw_icon(canvas, "shutter", _W // 2, 214, 34, pal.text_muted)
+        blit_text(canvas, fonts.body, msg, pal.text_sec, center=(_W // 2, 258), max_w=420)
+
+    # ------------------------------------------------------------------ live HUD
+
+    def _chip(
+        self,
+        canvas: pygame.Surface,
+        fonts: ThemeFonts,
+        pal: UiPalette,
+        state: UiState,
+        rect: pygame.Rect,
+        label: str | None,
+        *,
+        icon: str | None = None,
+        active: bool = False,
+        font: pygame.font.Font | None = None,
+    ) -> None:
+        """Translucent HUD chip floating over the camera image."""
+        if active:
+            draw_rrect(canvas, rect, pal.selected_bg, radius=rect.height // 2)
+            fg = pal.selected_fg
+        else:
+            hov = self._hover(rect, state)
+            fill = (*pal.surface_hover, 220) if hov else pal.chip_rgba
+            draw_rrect(canvas, rect, fill, radius=rect.height // 2, border=(*pal.border_mid, 110))
+            fg = pal.fg
+        f = font or fonts.badge
+        icon_sz = 14
+        gap = 6
+        lab = fit_text(f, label, rect.width - 20 - (icon_sz + gap if icon else 0)) if label else ""
+        total = (icon_sz if icon else 0) + (gap if icon and lab else 0) + (text_width(f, lab) if lab else 0)
+        x = rect.centerx - total // 2
+        if icon:
+            draw_icon(canvas, icon, x + icon_sz // 2, rect.centery, icon_sz, fg)
+            x += icon_sz + gap
+        if lab:
+            s = render_text(f, lab, fg)
+            canvas.blit(s, s.get_rect(midleft=(x, rect.centery)))
 
     def _render_live_hud(
         self,
@@ -233,165 +436,163 @@ class UiRenderer:
         hits: list[HitBox] = []
         if now_mono < state.shutter_flash_until:
             canvas.fill((0, 0, 0))
-            pygame.draw.rect(canvas, (255, 255, 255), (0, 0, 640, 480), 3)
+            pygame.draw.rect(canvas, (255, 255, 255), (0, 0, _W, _H), 3)
             return hits
 
-        # Minimalist corner framing ticks instead of heavy crosshair
-        tk_col = (240, 240, 240, 175)
-        ov = pygame.Surface((640, 480), pygame.SRCALPHA)
-        for cx, cy, dx, dy in ((20, 58, 14, 14), (620, 58, -14, 14), (20, 404, 14, -14), (620, 404, -14, -14)):
-            pygame.draw.line(ov, tk_col, (cx, cy), (cx + dx, cy), 1)
-            pygame.draw.line(ov, tk_col, (cx, cy), (cx, cy + dy), 1)
-        # Subtle center focus dot/ticks
-        pygame.draw.line(ov, (240, 240, 240, 125), (314, 236), (326, 236), 1)
-        pygame.draw.line(ov, (240, 240, 240, 125), (320, 230), (320, 242), 1)
-        canvas.blit(ov, (0, 0))
+        shade = (0, 0, 0) if pal.mode == "dark" else (255, 255, 255)
 
-        # Floating Top Bar (translucent modern pill strip)
-        draw_alpha_rect(canvas, pygame.Rect(0, 0, 640, 44), pal.bar_rgba)
+        # Framing guides: thin corner brackets + centre mark, drawn directly (no alpha surfaces)
+        if self._has_frame:
+            gc = (235, 235, 235)
+            for cx, cy, dx, dy in ((24, 62, 18, 18), (616, 62, -18, 18), (24, 392, 18, -18), (616, 392, -18, -18)):
+                pygame.draw.line(canvas, gc, (cx, cy), (cx + dx, cy), 1)
+                pygame.draw.line(canvas, gc, (cx, cy), (cx, cy + dy), 1)
+            pygame.draw.line(canvas, gc, (313, 227), (327, 227), 1)
+            pygame.draw.line(canvas, gc, (320, 220), (320, 234), 1)
 
-        mode_label = "MANUAL" if state.mode == "manual" else (
-            "AUTO" if state.scene_key == "auto" else state.scene_key.upper()[:8]
-        )
-        r_mode = pygame.Rect(10, 6, 86, 32)
-        fg = draw_panel(canvas, r_mode, palette=pal, state=self._btn_state(r_mode, state, selected=(state.mode != "auto")), radius=16, border_width=0 if state.mode == "auto" else 1, translucent=True)
-        tm = fonts.badge.render(mode_label, True, fg)
-        canvas.blit(tm, tm.get_rect(center=r_mode.center))
-        hits.append(HitBox(r_mode, "open_mode"))
+        # ---- top bar
+        if pal.mode == "dark":
+            draw_vgradient(canvas, pygame.Rect(0, 0, _W, 60), shade, 150, 0)
 
         preset = self._preset_def(state.look_id)
-        r_look = pygame.Rect(102, 6, 118, 32)
-        fg = draw_panel(canvas, r_look, palette=pal, state=self._btn_state(r_look, state, selected=(preset.id != "none")), radius=16, border_width=0, translucent=True)
-        lbl_t = fonts.badge.render(preset.short_label[:10], True, fg)
-        canvas.blit(lbl_t, lbl_t.get_rect(center=r_look.center))
+        r_mode = pygame.Rect(12, 8, 80, 32)
+        self._chip(canvas, fonts, pal, state, r_mode, _scene_label(state).upper(), active=state.mode != "auto")
+        hits.append(HitBox(r_mode, "open_mode"))
+
+        r_look = pygame.Rect(98, 8, 134, 32)
+        self._chip(canvas, fonts, pal, state, r_look, preset.short_label, icon="presets", active=preset.id != "none")
         hits.append(HitBox(r_look, "open_presets"))
 
-        r_zoom = pygame.Rect(226, 6, 44, 32)
-        fg = draw_panel(canvas, r_zoom, palette=pal, state=self._btn_state(r_zoom, state, selected=(state.zoom > 1.01)), radius=16, border_width=0, translucent=True)
-        tz = fonts.badge.render(f"{state.zoom:.0f}x", True, fg)
-        canvas.blit(tz, tz.get_rect(center=r_zoom.center))
+        r_zoom = pygame.Rect(238, 8, 50, 32)
+        self._chip(canvas, fonts, pal, state, r_zoom, f"{state.zoom:.0f}×", active=state.zoom > 1.01)
         hits.append(HitBox(r_zoom, "cycle_zoom"))
 
-        r_tmr = pygame.Rect(276, 6, 60, 32)
-        fg = draw_panel(canvas, r_tmr, palette=pal, state=self._btn_state(r_tmr, state, selected=(state.timer_sec > 0)), radius=16, border_width=0, translucent=True)
-        draw_icon(canvas, "timer", r_tmr.x + 15, r_tmr.centery, 14, fg)
-        tmr_lbl = f"{state.timer_sec}s" if state.timer_sec > 0 else "OFF"
-        canvas.blit(fonts.badge.render(tmr_lbl, True, fg), (r_tmr.x + 26, r_tmr.y + 9))
+        r_tmr = pygame.Rect(294, 8, 66, 32)
+        self._chip(canvas, fonts, pal, state, r_tmr, f"{state.timer_sec}s" if state.timer_sec > 0 else "Off",
+                   icon="timer", active=state.timer_sec > 0)
         hits.append(HitBox(r_tmr, "cycle_timer"))
 
-        # Optional cosmetic instant film-pack pill OR background processing indicator
-        right_x = 342
+        warn = stats.undervoltage_now or stats.throttled_now or not stats.clock_synced
+        right_limit = 516 if warn else 548
+        x0 = 366
         if state.processing_pending > 0:
-            proc_r = pygame.Rect(right_x, 7, 84, 30)
-            fg_p = draw_panel(canvas, proc_r, palette=pal, state="selected", radius=15)
-            tp = fonts.badge.render(f"DEV {state.processing_pending}", True, fg_p)
-            canvas.blit(tp, tp.get_rect(center=proc_r.center))
+            r_p = pygame.Rect(x0, 8, 96, 32)
+            self._chip(canvas, fonts, pal, state, r_p, f"Saving {state.processing_pending}", active=True)
         elif state.pack_counter_enabled and preset.pack_counter:
-            pack_r = pygame.Rect(right_x, 7, 68, 30)
-            fg_pk = draw_panel(canvas, pack_r, palette=pal, state=self._btn_state(pack_r, state), radius=15, border_width=1, translucent=True)
-            tp = fonts.badge.render(f"PK {state.pack_shots_left}/{state.pack_capacity}", True, fg_pk)
-            canvas.blit(tp, tp.get_rect(center=pack_r.center))
-            hits.append(HitBox(pack_r, "reset_pack"))
+            r_pk = pygame.Rect(x0, 8, 92, 32)
+            self._chip(canvas, fonts, pal, state, r_pk, f"Pack {state.pack_shots_left}/{state.pack_capacity}", icon="develop")
+            hits.append(HitBox(r_pk, "reset_pack"))
         else:
-            disk_gb = stats.disk_free_mb / 1024.0
-            disk_txt = "LOW!" if stats.disk_low else f"{disk_gb:.1f}G"
+            disk_txt = "Disk low" if stats.disk_low else f"{stats.disk_free_mb / 1024.0:.1f} GB"
             q_pending = sync_summary.get("pending", 0) + sync_summary.get("failed", 0) + sync_summary.get("uploading", 0)
-            sync_txt = f"Q:{q_pending}" if (state.sync_enabled and q_pending > 0) else ("SYNC" if state.sync_enabled else "LOC")
-            temp_txt = f"{int(round(stats.cpu_temp_c))}C" if stats.cpu_temp_c is not None else ""
-            info_line = f"{disk_txt} {sync_txt} {temp_txt}".strip()
-            canvas.blit(fonts.readout_sm.render(info_line, True, pal.text_sec), (right_x + 4, 15))
+            if state.sync_enabled:
+                sync_txt = f"↑{q_pending}" if q_pending > 0 else "Synced"
+            else:
+                sync_txt = "Local"
+            parts = [disk_txt, sync_txt]
+            if stats.cpu_temp_c is not None:
+                parts.append(f"{int(round(stats.cpu_temp_c))}°")
+            info = "  ·  ".join(parts)
+            w = min(right_limit - x0, text_width(fonts.caption, info) + 24)
+            r_info = pygame.Rect(x0, 8, w, 32)
+            draw_rrect(canvas, r_info, pal.chip_rgba, radius=16)
+            blit_text(canvas, fonts.caption, info, pal.text_sec if pal.mode == "light" else pal.fg,
+                      center=r_info.center, max_w=w - 20)
 
-        if stats.undervoltage_now or stats.throttled_now or not stats.clock_synced:
-            draw_icon(canvas, "warn", 542, 22, 15, pal.fg)
+        if warn:
+            draw_circle(canvas, (538, 24), 16, pal.selected_bg)
+            draw_icon(canvas, "warn", 538, 23, 16, pal.selected_fg)
 
-        # Quick Theme Switch Button (Moon/Sun monochrome glyph)
-        r_theme = pygame.Rect(556, 6, 34, 32)
-        fg_th = draw_panel(canvas, r_theme, palette=pal, state=self._btn_state(r_theme, state), radius=16, border_width=0, translucent=True)
-        draw_icon(canvas, "sun" if pal.mode == "light" else "moon", r_theme.centerx, r_theme.centery, 16, fg_th)
+        r_theme = pygame.Rect(560, 8, 32, 32)
+        self._chip(canvas, fonts, pal, state, r_theme, None, icon="sun" if pal.mode == "light" else "moon")
         hits.append(HitBox(r_theme, "toggle_theme"))
 
-        # Precision 8-tooth Anti-aliased Settings Gear Button
-        r_set = pygame.Rect(596, 6, 34, 32)
-        fg_st = draw_panel(canvas, r_set, palette=pal, state=self._btn_state(r_set, state), radius=16, border_width=0, translucent=True)
-        draw_icon(canvas, "settings", r_set.centerx, r_set.centery, 18, fg_st)
+        r_set = pygame.Rect(598, 8, 32, 32)
+        self._chip(canvas, fonts, pal, state, r_set, None, icon="settings")
         hits.append(HitBox(r_set, "open_settings"))
 
-        # Modern Floating Bottom Deck (borderless frosted telemetry + controls)
-        draw_alpha_rect(canvas, pygame.Rect(0, 412, 640, 68), pal.bar_rgba)
+        # ---- bottom deck
+        if pal.mode == "dark":
+            draw_vgradient(canvas, pygame.Rect(0, 380, _W, 34), shade, 0, pal.bar_rgba[3])
+        draw_alpha_rect(canvas, pygame.Rect(0, 414, _W, 66), pal.bar_rgba)
+        if pal.mode == "light":
+            draw_hairline(canvas, pal, 0, _W, 414)
+
         iso_disp = state.iso if state.mode == "manual" else state.live_iso
         shut_disp = format_shutter_us(state.shutter_us if state.mode == "manual" else state.live_shutter_us)
-        ev_disp = f"{state.ev:+.1f}"
-        wb_disp = f"{state.wb_kelvin}K" if state.wb_kelvin else state.wb_preset.upper()[:4]
-
-        pills = [
-            (pygame.Rect(10, 421, 54, 50), "ISO", str(iso_disp), 1),
-            (pygame.Rect(68, 421, 66, 50), "SHUT", shut_disp, 0),
-            (pygame.Rect(138, 421, 48, 50), "EV", ev_disp, 2),
-            (pygame.Rect(190, 421, 54, 50), "WB", wb_disp, 3),
+        cols = [
+            (pygame.Rect(10, 414, 56, 60), "ISO", str(iso_disp), 1),
+            (pygame.Rect(66, 414, 72, 60), "SHUTTER", shut_disp, 0),
+            (pygame.Rect(138, 414, 58, 60), "EV", f"{state.ev:+.1f}", 2),
+            (pygame.Rect(196, 414, 64, 60), "WB", _wb_label(state).upper()[:5], 3),
         ]
-        for rect, lbl, val, dial_idx in pills:
-            is_hov = state.hover_pos and rect.collidepoint(state.hover_pos)
-            if is_hov:
-                draw_panel(canvas, rect, palette=pal, state="hover", radius=10, border_width=0, translucent=True)
-            canvas.blit(fonts.micro.render(lbl, True, pal.text_muted), (rect.x + 6, rect.y + 6))
-            canvas.blit(fonts.readout.render(val[:6], True, pal.fg), (rect.x + 6, rect.y + 24))
+        for rect, lbl, val, dial_idx in cols:
+            if self._hover(rect, state):
+                draw_rrect(canvas, rect.inflate(-2, -4), (*pal.surface_hover, 200), radius=R_MD)
+            blit_text(canvas, fonts.micro, lbl, pal.text_muted if pal.mode == "light" else pal.text_sec,
+                      topleft=(rect.x + 8, rect.y + 10), tracking=1)
+            blit_text(canvas, fonts.readout, val, pal.fg, topleft=(rect.x + 7, rect.y + 26), max_w=rect.width - 8)
             hits.append(HitBox(rect, "open_manual_dial", dial_idx))
 
-        # Modern Area Histogram (smooth silhouette without clunky border)
-        h_rect = pygame.Rect(250, 424, 90, 44)
-        draw_alpha_rect(canvas, h_rect, (*pal.surface, 150), radius=8)
+        # Histogram
+        h_rect = pygame.Rect(266, 420, 80, 48)
+        draw_rrect(canvas, h_rect, (*pal.surface, 120), radius=R_MD, border=(*pal.border_mid, 90))
         if histogram is not None and len(histogram) >= 32:
-            step = max(1, len(histogram) // 38)
-            bars = histogram[::step][:38]
-            bx0 = h_rect.x + 7
-            by_base = h_rect.bottom - 6
-            pts: list[tuple[int, int]] = [(bx0, by_base)]
-            for i, norm_v in enumerate(bars):
-                bh = max(1, int(round(float(norm_v) * 31)))
-                pts.append((bx0 + i * 2, by_base - bh))
-            pts.append((bx0 + (len(bars) - 1) * 2, by_base))
-            if len(pts) >= 3:
-                h_ov = pygame.Surface((h_rect.width, h_rect.height), pygame.SRCALPHA)
-                local_pts = [(px - h_rect.x, py - h_rect.y) for px, py in pts]
-                pygame.draw.polygon(h_ov, (*pal.fg, 165), local_pts)
-                pygame.draw.aalines(h_ov, (*pal.fg, 240), False, local_pts[1:-1])
-                canvas.blit(h_ov, h_rect.topleft)
+            if self._hist_surf is None:
+                self._hist_surf = pygame.Surface((h_rect.width, h_rect.height), pygame.SRCALPHA)
+            hs = self._hist_surf
+            hs.fill((0, 0, 0, 0))
+            n = 34
+            step = max(1, len(histogram) // n)
+            bars = histogram[::step][:n]
+            bx0, base = 6, h_rect.height - 7
+            pts: list[tuple[int, int]] = [(bx0, base)]
+            for i, v in enumerate(bars):
+                pts.append((bx0 + i * 2, base - max(1, int(round(float(v) * 32)))))
+            pts.append((bx0 + (len(bars) - 1) * 2, base))
+            pygame.draw.polygon(hs, (*pal.fg, 120), pts)
+            pygame.draw.aalines(hs, (*pal.fg, 235), False, pts[1:-1])
+            canvas.blit(hs, h_rect.topleft)
 
-        # Quick Menu (Fn) + Preset Carousel Button
-        r_fn = pygame.Rect(348, 422, 46, 48)
-        fg_fn = draw_panel(canvas, r_fn, palette=pal, state=self._btn_state(r_fn, state), radius=12, border_width=0, translucent=True)
-        tfn = fonts.subtitle.render("Fn", True, fg_fn)
-        canvas.blit(tfn, tfn.get_rect(center=r_fn.center))
-        hits.append(HitBox(r_fn, "open_quick"))
+        # Quick menu & looks buttons (icon + label)
+        for rect, icon, lbl, action in (
+            (pygame.Rect(354, 420, 48, 48), "sliders", "Quick", "open_quick"),
+            (pygame.Rect(408, 420, 48, 48), "presets", "Looks", "open_presets"),
+        ):
+            hov = self._hover(rect, state)
+            draw_rrect(canvas, rect, (*pal.surface_hover, 230) if hov else (*pal.surface, 150),
+                       radius=R_LG, border=(*pal.border_mid, 100))
+            draw_icon(canvas, icon, rect.centerx, rect.y + 18, 18, pal.fg)
+            blit_text(canvas, fonts.micro, lbl, pal.fg, center=(rect.centerx, rect.bottom - 11))
+            hits.append(HitBox(rect, action))
 
-        r_pr = pygame.Rect(400, 422, 52, 48)
-        fg_pr = draw_panel(canvas, r_pr, palette=pal, state=self._btn_state(r_pr, state, selected=(preset.id != "none")), radius=12, border_width=0, translucent=True)
-        draw_icon(canvas, "presets", r_pr.centerx, r_pr.centery - 6, 20, fg_pr)
-        tpl = fonts.micro.render("LUT", True, fg_pr)
-        canvas.blit(tpl, tpl.get_rect(center=(r_pr.centerx, r_pr.bottom - 9)))
-        hits.append(HitBox(r_pr, "open_presets"))
-
-        # Gallery Rounded Thumbnail
-        r_gal = pygame.Rect(458, 422, 54, 48)
-        fg_g = draw_panel(canvas, r_gal, palette=pal, state=self._btn_state(r_gal, state), radius=12, border_width=1, translucent=True)
-        thumb_surf = self._load_thumb_surface(str(latest_thumb_path), (48, 42)) if latest_thumb_path else None
-        if thumb_surf is not None:
-            canvas.blit(thumb_surf, thumb_surf.get_rect(center=r_gal.center))
-            pygame.draw.rect(canvas, pal.border_bright, r_gal, width=1, border_radius=12)
+        # Gallery: latest thumbnail with rounded corners
+        r_gal = pygame.Rect(462, 420, 48, 48)
+        thumb = (self._load_thumb_surface(str(latest_thumb_path), (r_gal.width, r_gal.height), cover=True, radius=R_LG)
+                 if latest_thumb_path else None)
+        if thumb is not None:
+            canvas.blit(thumb, r_gal.topleft)
+            draw_rrect(canvas, r_gal, None, radius=R_LG, border=(*pal.fg, 210), border_w=2)
         else:
-            draw_icon(canvas, "gallery", r_gal.centerx, r_gal.centery, 22, fg_g)
+            draw_rrect(canvas, r_gal, (*pal.surface, 150), radius=R_LG, border=(*pal.border_mid, 100))
+            draw_icon(canvas, "gallery", r_gal.centerx, r_gal.centery, 22, pal.fg)
         hits.append(HitBox(r_gal, "open_gallery"))
 
-        # Modern Leica-style Precision Shutter Button
-        r_shut = pygame.Rect(520, 419, 110, 54)
-        is_hov = bool(state.hover_pos and r_shut.collidepoint(state.hover_pos))
-        fg_s = draw_panel(canvas, r_shut, palette=pal, state="hover" if is_hov else "selected", radius=27, border_width=1 if is_hov else 0)
-        draw_icon(canvas, "shutter", r_shut.x + 28, r_shut.centery, 30, fg_s)
-        b_lbl = f"BURST x{state.burst_count}" if state.burst_count > 1 else "SHOT"
-        tsh = fonts.badge.render(b_lbl, True, fg_s)
-        canvas.blit(tsh, tsh.get_rect(midleft=(r_shut.x + 48, r_shut.centery)))
+        # Shutter: classic ring + disc
+        r_shut = pygame.Rect(540, 410, 100, 70)
+        c = (586, 444)
+        hov = self._hover(r_shut, state)
+        draw_circle(canvas, c, 30, None, pal.fg, 3)
+        draw_circle(canvas, c, 21 if hov else 23, pal.fg)
+        if state.burst_count > 1:
+            b = pygame.Rect(0, 0, 30, 20)
+            b.center = (c[0] + 24, c[1] - 24)
+            draw_rrect(canvas, b, pal.bg, radius=10, border=pal.fg)
+            blit_text(canvas, fonts.micro, f"×{state.burst_count}", pal.fg, center=b.center)
         hits.append(HitBox(r_shut, "shutter"))
         return hits
+
+    # ------------------------------------------------------------------ capturing
 
     def _render_capturing(
         self,
@@ -404,70 +605,91 @@ class UiRenderer:
         hits: list[HitBox] = []
         if now_mono < state.shutter_flash_until:
             canvas.fill((0, 0, 0))
-            pygame.draw.rect(canvas, (255, 255, 255), (0, 0, 640, 480), 3)
+            pygame.draw.rect(canvas, (255, 255, 255), (0, 0, _W, _H), 3)
             return hits
 
-        card = pygame.Rect(195, 114, 250, 236)
-        draw_alpha_rect(canvas, card, pal.scrim_rgba, radius=20)
-        pygame.draw.rect(canvas, pal.border_mid, card, 1, border_radius=20)
         if state.countdown_active:
-            lbl = str(max(1, state.countdown_remaining))
-            num = fonts.countdown.render(lbl, True, pal.fg)
-            canvas.blit(num, num.get_rect(center=(card.centerx, card.y + 88)))
-            sub = fonts.badge.render("SELF-TIMER", True, pal.text_sec)
-            canvas.blit(sub, sub.get_rect(center=(card.centerx, card.y + 152)))
-            r_cancel = pygame.Rect(card.x + 35, card.bottom - 56, 180, 42)
-            fg = draw_panel(canvas, r_cancel, palette=pal, state=self._btn_state(r_cancel, state), radius=21)
-            t = fonts.body_bold.render("CANCEL", True, fg)
-            canvas.blit(t, t.get_rect(center=r_cancel.center))
+            draw_alpha_rect(canvas, canvas.get_rect(), (0, 0, 0, 90))
+            c = (_W // 2, 206)
+            draw_circle(canvas, c, 92, pal.scrim_rgba)
+            # dotted progress ring (cached dots, no aliased arcs)
+            total = max(1, state.timer_sec or state.countdown_remaining or 1)
+            rem = max(0.0, state.countdown_end_mono - now_mono)
+            frac = max(0.0, min(1.0, rem / float(total)))
+            n = 40
+            lit = int(round(frac * n))
+            import math
+            for i in range(n):
+                a = -math.pi / 2 + (i / n) * 2 * math.pi
+                p = (int(round(c[0] + math.cos(a) * 80)), int(round(c[1] + math.sin(a) * 80)))
+                draw_circle(canvas, p, 3 if i < lit else 2, pal.fg if i < lit else pal.border_mid)
+            num = render_text(fonts.countdown, str(max(1, state.countdown_remaining)), pal.fg)
+            canvas.blit(num, num.get_rect(center=(c[0], c[1] - 6)))
+            blit_text(canvas, fonts.micro, "SELF-TIMER", pal.text_sec, center=(c[0], c[1] + 46), tracking=2)
+            r_cancel = pygame.Rect(0, 0, 140, 44)
+            r_cancel.center = (c[0], 352)
+            draw_button(canvas, r_cancel, pal, fonts.body_bold, "Cancel", icon="close",
+                        hover=self._hover(r_cancel, state))
             hits.append(HitBox(r_cancel, "cancel_capture"))
         else:
-            txt = f"CAPTURING ({max(1, state.burst_remaining)})" if state.burst_count > 1 else "CAPTURING..."
-            t = fonts.title.render(txt, True, pal.fg)
-            canvas.blit(t, t.get_rect(center=card.center))
+            txt = (f"Capturing  {max(1, state.burst_remaining)} of {state.burst_count}"
+                   if state.burst_count > 1 else "Capturing…")
+            w = text_width(fonts.body_bold, txt) + 64
+            r = pygame.Rect(0, 0, w, 48)
+            r.center = (_W // 2, 232)
+            draw_rrect(canvas, r, pal.scrim_rgba, radius=24, border=pal.border_dim)
+            draw_circle(canvas, (r.x + 24, r.centery), 6, pal.fg)
+            blit_text(canvas, fonts.body_bold, txt, pal.fg, midleft=(r.x + 40, r.centery))
         return hits
+
+    # ------------------------------------------------------------------ presets
 
     def _render_presets(self, canvas: pygame.Surface, fonts: ThemeFonts, pal: UiPalette, state: UiState) -> list[HitBox]:
         hits: list[HitBox] = []
-        # Header Row
-        canvas.blit(fonts.title.render("PRESETS", True, pal.fg), (16, 14))
         cur_preset = self._preset_def(state.look_id)
-        cnt_lbl = fonts.readout_sm.render(f"{len(self.cfg.presets.ordered_ids)} LOOKS", True, pal.text_muted)
-        canvas.blit(cnt_lbl, (118, 20))
+        self._header(canvas, fonts, pal, "Looks", f"{len(self.cfg.presets.ordered_ids)} presets")
 
-        # Star toggle for current preset (up to 6 favs)
         is_fav = cur_preset.id in state.favorites
-        r_fav = pygame.Rect(410, 10, 98, 36)
-        fg_f = draw_panel(canvas, r_fav, palette=pal, state=self._btn_state(r_fav, state, selected=is_fav), radius=18)
-        draw_icon(canvas, "star_filled" if is_fav else "star", r_fav.x + 22, r_fav.centery, 16, fg_f)
-        tf = fonts.badge.render("FAV", True, fg_f)
-        canvas.blit(tf, (r_fav.x + 40, r_fav.y + 10))
+        r_fav = pygame.Rect(444, 10, 88, 36)
+        self._text_button(canvas, fonts, pal, state, r_fav, "Saved" if is_fav else "Save",
+                          icon="star_filled" if is_fav else "star", selected=is_fav)
         hits.append(HitBox(r_fav, "preset_toggle_fav", cur_preset.id))
 
-        r_back = pygame.Rect(516, 10, 108, 36)
-        fg_b = draw_panel(canvas, r_back, palette=pal, state=self._btn_state(r_back, state, selected=True), radius=18)
-        tb = fonts.body_bold.render("SHOOT", True, fg_b)
-        canvas.blit(tb, tb.get_rect(center=r_back.center))
-        hits.append(HitBox(r_back, "go_live"))
+        r_done = pygame.Rect(540, 10, 84, 36)
+        self._text_button(canvas, fonts, pal, state, r_done, "Done", primary=True)
+        hits.append(HitBox(r_done, "go_live"))
 
-        # Group Filter Tabs: FAV, ALL, A..E
-        x_tab = 14
+        # ---- group filter: segmented control
+        track = pygame.Rect(_M, 66, _W - 2 * _M, 32)
+        draw_rrect(canvas, track, pal.surface, radius=16, border=pal.border_dim)
+        labels: list[tuple[str, str]] = []
         for code, title in PRESET_GROUPS:
-            w_tab = 80 if code in ("FAV", "ALL") else 86
-            tr = pygame.Rect(x_tab, 56, w_tab, 32)
-            active_g = state.preset_group == code
-            fg_t = draw_panel(canvas, tr, palette=pal, state=self._btn_state(tr, state, selected=active_g), radius=16)
-            if code == "FAV":
-                draw_icon(canvas, "star_filled", tr.x + 25, tr.centery, 12, fg_t)
-                ts = fonts.badge.render(str(len(state.favorites)), True, fg_t)
-                canvas.blit(ts, ts.get_rect(midleft=(tr.x + 36, tr.centery)))
+            labels.append((code, str(len(state.favorites)) if code == "FAV" else title))
+        widths = [text_width(fonts.badge, t) + (20 if c == "FAV" else 0) for c, t in labels]
+        spare = track.width - 4 - sum(widths)
+        pad = spare / len(widths)
+        x = float(track.x + 2)
+        for (code, title), w in zip(labels, widths):
+            seg = pygame.Rect(int(round(x)), track.y + 2, int(round(w + pad)), track.height - 4)
+            x += w + pad
+            active = state.preset_group == code
+            if active:
+                draw_rrect(canvas, seg, pal.selected_bg, radius=seg.height // 2)
+                fg = pal.selected_fg
             else:
-                ts = fonts.badge.render(title, True, fg_t)
-                canvas.blit(ts, ts.get_rect(center=tr.center))
-            hits.append(HitBox(tr, "preset_group", code))
-            x_tab += w_tab + 6
+                if self._hover(seg, state):
+                    draw_rrect(canvas, seg, pal.surface_hover, radius=seg.height // 2)
+                fg = pal.text_sec
+            if code == "FAV":
+                tw = text_width(fonts.badge, title)
+                sx = seg.centerx - (14 + 5 + tw) // 2
+                draw_icon(canvas, "star_filled", sx + 7, seg.centery, 13, fg)
+                blit_text(canvas, fonts.badge, title, fg, midleft=(sx + 19, seg.centery))
+            else:
+                blit_text(canvas, fonts.badge, title, fg, center=seg.center)
+            hits.append(HitBox(seg, "preset_group", code))
 
-        # Visual Preset Carousel (4 cards per page)
+        # ---- cards (4 per page)
         ids = self._filtered_preset_ids(state)
         per_page = 4
         if cur_preset.id in ids and state.preset_scroll >= len(ids):
@@ -476,253 +698,311 @@ class UiRenderer:
         state.preset_scroll = max(0, min(max_scroll, state.preset_scroll))
         visible = ids[state.preset_scroll : state.preset_scroll + per_page]
 
-        # Carousel Left/Right Chevrons
-        r_prev = pygame.Rect(10, 154, 28, 70)
-        r_next = pygame.Rect(602, 154, 28, 70)
-        fg_p = draw_panel(canvas, r_prev, palette=pal, state=self._btn_state(r_prev, state, disabled=(state.preset_scroll == 0)), radius=10)
-        fg_n = draw_panel(canvas, r_next, palette=pal, state=self._btn_state(r_next, state, disabled=(state.preset_scroll >= max_scroll)), radius=10)
-        draw_icon(canvas, "back", r_prev.centerx, r_prev.centery, 16, fg_p)
-        draw_icon(canvas, "chevron_r", r_next.centerx, r_next.centery, 16, fg_n)
+        r_prev = pygame.Rect(8, _CARDS_Y, 32, _CARD_H)
+        r_next = pygame.Rect(_W - 40, _CARDS_Y, 32, _CARD_H)
+        for r, icon, disabled in ((r_prev, "chevron_l", state.preset_scroll == 0),
+                                  (r_next, "chevron_r", state.preset_scroll >= max_scroll)):
+            btn = pygame.Rect(0, 0, 28, 28)
+            btn.center = r.center
+            if not disabled:
+                draw_circle(canvas, btn.center, 14, pal.surface_hover if self._hover(r, state) else pal.surface, pal.border_dim)
+            draw_icon(canvas, icon, btn.centerx, btn.centery, 14, pal.border_mid if disabled else pal.fg)
         hits.append(HitBox(r_prev, "preset_page", -per_page))
         hits.append(HitBox(r_next, "preset_page", per_page))
 
         for i, pid in enumerate(visible):
-            pdef = self._preset_def(pid)
-            card = pygame.Rect(44 + i * 139, 102, 132, 174)
-            is_sel = pid == state.look_id
-            fg_c = draw_panel(canvas, card, palette=pal, state=self._btn_state(card, state, selected=is_sel), radius=12, border_width=2 if is_sel else 1)
-
-            tsurf = self._get_preset_thumb_surface(pid, (118, 90))
-            thumb_rect = tsurf.get_rect(center=(card.centerx, card.y + 54))
-            canvas.blit(tsurf, thumb_rect)
-            pygame.draw.rect(canvas, pal.border_dim, thumb_rect, width=1)
-
-            if pid in state.favorites:
-                star_bg = pygame.Rect(card.right - 24, card.y + 6, 18, 18)
-                draw_alpha_rect(canvas, star_bg, (0, 0, 0, 170), radius=9)
-                draw_icon(canvas, "star_filled", star_bg.centerx, star_bg.centery, 11, (255, 255, 255))
-
-            lbl_s = fonts.card_title.render(pdef.label[:18], True, fg_c)
-            canvas.blit(lbl_s, lbl_s.get_rect(center=(card.centerx, card.bottom - 50)))
-
-            meta_col = pal.selected_fg if is_sel else pal.text_sec
-            grp_lbl = f"{pdef.group_code or 'NAT'} · {pdef.frame.style[:6].upper() if pdef.frame.style != 'none' else 'FULL'}"
-            ms = fonts.micro.render(grp_lbl, True, meta_col)
-            canvas.blit(ms, ms.get_rect(center=(card.centerx, card.bottom - 26)))
+            card = pygame.Rect(_CARDS_X0 + i * (_CARD_W + _CARD_GAP), _CARDS_Y, _CARD_W, _CARD_H)
+            self._draw_preset_card(canvas, fonts, pal, state, card, pid)
             hits.append(HitBox(card, "preset_select", pid))
 
-        # Info Card for currently selected preset
-        info_r = pygame.Rect(14, 286, 612, 60)
-        draw_panel(canvas, info_r, palette=pal, radius=12)
-        canvas.blit(fonts.subtitle.render(cur_preset.label, True, pal.fg), (28, 294))
-        badge_x = 240
-        tags = []
-        if cur_preset.lut is not None:
-            tags.append("3D LUT")
-        else:
-            tags.append("PROCEDURAL")
+        # ---- selected look info
+        iy = 276
+        nr = blit_text(canvas, fonts.title, cur_preset.label, pal.fg, midleft=(_M, iy), max_w=250)
+        tags: list[str] = ["3D LUT" if cur_preset.lut is not None else "PROCEDURAL"]
         if cur_preset.frame.style != "none":
             tags.append(cur_preset.frame.style.replace("_", " ").upper())
         if cur_preset.stamp.type == "led_7seg":
             tags.append("LED DATE")
-        tag_s = fonts.badge.render("  ·  ".join(tags), True, pal.text_sec)
-        canvas.blit(tag_s, (badge_x, 297))
-        desc_s = fonts.readout_sm.render(cur_preset.description[:72], True, pal.text_sec)
-        canvas.blit(desc_s, (28, 321))
+        if cur_preset.grain.mono:
+            tags.append("MONO")
+        tx = nr.right + 12
+        page_txt = f"{state.preset_scroll + 1}–{min(len(ids), state.preset_scroll + per_page)} of {len(ids)}"
+        page_r = blit_text(canvas, fonts.readout_sm, page_txt, pal.text_muted, midright=(_W - _M, iy))
+        for tag in tags:
+            tw = text_width(fonts.micro, tag, 1) + 14
+            if tx + tw > page_r.x - 12:
+                break
+            tr = pygame.Rect(tx, iy - 10, tw, 20)
+            draw_rrect(canvas, tr, None, radius=R_SM, border=pal.border_mid)
+            blit_text(canvas, fonts.micro, tag, pal.text_sec, center=tr.center, tracking=1)
+            tx += tw + 6
+        blit_text(canvas, fonts.caption, cur_preset.description, pal.text_sec, midleft=(_M, iy + 23),
+                  max_w=_W - 2 * _M)
 
-        # Parameter Dock: Strength Slider, Frame Toggle, Artifacts Toggle
-        dock_r = pygame.Rect(14, 356, 612, 112)
-        draw_panel(canvas, dock_r, palette=pal, radius=14)
-
-        # Strength slider row
-        canvas.blit(fonts.body_bold.render("Strength", True, pal.fg), (28, 372))
-        pct_s = fonts.readout.render(f"{int(round(state.look_strength * 100))}%", True, pal.fg)
-        canvas.blit(pct_s, (dock_r.right - pct_s.get_width() - 20, 370))
-        slider_r = pygame.Rect(128, 366, 420, 28)
+        # ---- parameter dock
+        dock = pygame.Rect(_M, 320, _W - 2 * _M, 148)
+        draw_rrect(canvas, dock, pal.surface, radius=R_LG, border=pal.border_dim)
+        sy = dock.y + 30
+        blit_text(canvas, fonts.body_bold, "Strength", pal.fg, midleft=(dock.x + 16, sy))
+        pct = f"{int(round(state.look_strength * 100))}%"
+        blit_text(canvas, fonts.readout, pct, pal.fg, midright=(dock.right - 16, sy))
+        slider_r = pygame.Rect(dock.x + 112, sy - 14, 400, 28)
         draw_slider_bar(canvas, slider_r, state.look_strength, pal)
         hits.append(HitBox(slider_r, "preset_strength_slider", slider_r))
+        draw_hairline(canvas, pal, dock.x + 1, dock.right - 1, dock.y + 60)
+        pygame.draw.line(canvas, pal.border_dim, (dock.centerx, dock.y + 61), (dock.centerx, dock.bottom - 2), 1)
 
-        # Frame & Artifacts Toggles Row
-        r_frame = pygame.Rect(28, 412, 276, 44)
-        fg_fr = draw_panel(canvas, r_frame, palette=pal, state=self._btn_state(r_frame, state), radius=10)
-        canvas.blit(fonts.body_bold.render("Film Frame", True, fg_fr), (r_frame.x + 14, r_frame.y + 13))
-        draw_toggle_switch(canvas, pygame.Rect(r_frame.right - 60, r_frame.y + 10, 46, 24), state.frames_enabled, pal)
-        hits.append(HitBox(r_frame, "toggle_frames"))
-
-        r_art = pygame.Rect(322, 412, 288, 44)
-        fg_ar = draw_panel(canvas, r_art, palette=pal, state=self._btn_state(r_art, state), radius=10)
-        canvas.blit(fonts.body_bold.render("Grain / Leaks / Chem", True, fg_ar), (r_art.x + 14, r_art.y + 13))
-        draw_toggle_switch(canvas, pygame.Rect(r_art.right - 60, r_art.y + 10, 46, 24), state.artifacts_enabled, pal)
-        hits.append(HitBox(r_art, "toggle_artifacts"))
-
+        cells = (
+            (pygame.Rect(dock.x, dock.y + 61, dock.width // 2, dock.height - 61), "Film frame",
+             "Instant & film borders", state.frames_enabled, "toggle_frames"),
+            (pygame.Rect(dock.centerx + 1, dock.y + 61, dock.width // 2 - 1, dock.height - 61), "Film artifacts",
+             "Grain · leaks · chemistry", state.artifacts_enabled, "toggle_artifacts"),
+        )
+        for rect, title, sub, on, action in cells:
+            if self._hover(rect, state):
+                draw_rrect(canvas, rect.inflate(-8, -8), pal.surface_hover, radius=R_MD)
+            blit_text(canvas, fonts.body_bold, title, pal.fg, midleft=(rect.x + 16, rect.centery - 9))
+            blit_text(canvas, fonts.caption, sub, pal.text_muted, midleft=(rect.x + 16, rect.centery + 11),
+                      max_w=rect.width - 90)
+            draw_toggle_switch(canvas, pygame.Rect(rect.right - 60, rect.centery - 12, 44, 24), on, pal)
+            hits.append(HitBox(rect, action))
         return hits
+
+    def _draw_preset_card(
+        self,
+        canvas: pygame.Surface,
+        fonts: ThemeFonts,
+        pal: UiPalette,
+        state: UiState,
+        card: pygame.Rect,
+        pid: str,
+    ) -> None:
+        pdef = self._preset_def(pid)
+        is_sel = pid == state.look_id
+        if is_sel:
+            bg, fg, sub = pal.selected_bg, pal.selected_fg, (pal.text_muted if pal.mode == "dark" else (170, 170, 170))
+            draw_rrect(canvas, card, bg, radius=R_LG)
+        else:
+            hov = self._hover(card, state)
+            bg = pal.surface_hover if hov else pal.surface
+            fg, sub = pal.fg, pal.text_muted
+            draw_rrect(canvas, card, bg, radius=R_LG, border=pal.border_mid if hov else pal.border_dim)
+
+        thumb_r = pygame.Rect(card.x + 6, card.y + 6, _THUMB[0], _THUMB[1])
+        canvas.blit(self._get_preset_thumb_surface(pid), thumb_r.topleft)
+        canvas.blit(corner_mask(thumb_r.width, thumb_r.height, R_MD, bg), thumb_r.topleft)
+
+        if is_sel:
+            draw_circle(canvas, (thumb_r.x + 15, thumb_r.y + 15), 10, pal.selected_bg)
+            draw_icon(canvas, "check", thumb_r.x + 15, thumb_r.y + 15, 12, pal.selected_fg)
+        if pid in state.favorites:
+            draw_circle(canvas, (thumb_r.right - 15, thumb_r.y + 15), 10, (0, 0, 0, 150))
+            draw_icon(canvas, "star_filled", thumb_r.right - 15, thumb_r.y + 14, 11, (255, 255, 255))
+
+        name_w = card.width - 20
+        font = fonts.card_title if text_width(fonts.card_title, pdef.label) <= name_w else fonts.card_title_sm
+        blit_text(canvas, font, pdef.label, fg, midleft=(card.x + 10, card.y + 112), max_w=name_w)
+        group = _GROUP_NAMES.get(pdef.group_code or "", pdef.group_code or "") if pdef.id != "none" else "No filter"
+        meta = group + ("  ·  Frame" if pdef.frame.style != "none" else "")
+        if pdef.grain.mono and pdef.group_code != "B":
+            meta += "  ·  Mono"
+        blit_text(canvas, fonts.caption, meta, sub, midleft=(card.x + 10, card.y + 131), max_w=name_w)
+
+    # ------------------------------------------------------------------ quick menu
 
     def _render_quick_menu(self, canvas: pygame.Surface, fonts: ThemeFonts, pal: UiPalette, state: UiState) -> list[HitBox]:
         hits: list[HitBox] = []
-        panel = pygame.Rect(14, 52, 612, 374)
-        draw_alpha_rect(canvas, panel, pal.scrim_rgba, radius=18)
-        pygame.draw.rect(canvas, pal.border_mid, panel, 1, border_radius=18)
+        self._header(canvas, fonts, pal, "Quick settings")
+        r_done = pygame.Rect(_W - _M - 84, 10, 84, 36)
+        self._text_button(canvas, fonts, pal, state, r_done, "Done", primary=True)
+        hits.append(HitBox(r_done, "go_live"))
 
-        canvas.blit(fonts.title.render("QUICK MENU", True, pal.fg), (30, 68))
-        r_back = pygame.Rect(514, 62, 98, 36)
-        fg = draw_panel(canvas, r_back, palette=pal, state=self._btn_state(r_back, state), radius=18)
-        t_b = fonts.body_bold.render("DONE", True, fg)
-        canvas.blit(t_b, t_b.get_rect(center=r_back.center))
-        hits.append(HitBox(r_back, "go_live"))
-
-        mode_val = "MANUAL" if state.mode == "manual" else state.scene_key.upper()
-        wb_val = f"{state.wb_kelvin}K" if state.wb_kelvin else state.wb_preset.upper()
         cur_p = self._preset_def(state.look_id)
         tiles = [
-            ("SCENE / MODE", mode_val, "quick_tile", 0),
-            ("PRESET", cur_p.short_label, "open_presets", 1),
-            ("STRENGTH", f"{int(round(state.look_strength * 100))}%", "quick_tile", 2),
-            ("TIMER", f"{state.timer_sec}s" if state.timer_sec else "OFF", "quick_tile", 3),
-            ("BURST", f"{state.burst_count}x" if state.burst_count > 1 else "SINGLE", "quick_tile", 4),
-            ("ZOOM", f"{state.zoom:.0f}x", "quick_tile", 5),
-            ("WHITE BAL", wb_val, "quick_tile", 6),
-            ("THEME / ALL", pal.mode.upper(), "open_full_menu", 7),
+            ("MODE", _scene_label(state), "shutter", "quick_tile", 0, False),
+            ("LOOK", cur_p.label, "presets", "open_presets", 1, True),
+            ("STRENGTH", f"{int(round(state.look_strength * 100))}%", "sliders", "quick_tile", 2, False),
+            ("SELF-TIMER", f"{state.timer_sec}s" if state.timer_sec else "Off", "timer", "quick_tile", 3, False),
+            ("BURST", f"{state.burst_count} shots" if state.burst_count > 1 else "Single", "burst", "quick_tile", 4, False),
+            ("ZOOM", f"{state.zoom:.0f}×", "zoom", "quick_tile", 5, False),
+            ("WHITE BALANCE", _wb_label(state), "sun", "quick_tile", 6, False),
+            ("MORE", "All settings", "menu", "open_full_menu", 7, True),
         ]
-        for idx, (title, val, action, payload) in enumerate(tiles):
-            col = idx % 4
-            row = idx // 4
-            rect = pygame.Rect(28 + col * 148, 118 + row * 146, 138, 134)
+        gap = 12
+        x0, y0 = _M, HEADER_H + 12
+        tw = (_W - 2 * _M - 3 * gap) // 4
+        th = (_H - _M - y0 - gap) // 2
+        for idx, (title, val, icon, action, payload, nav) in enumerate(tiles):
+            rect = pygame.Rect(x0 + (idx % 4) * (tw + gap), y0 + (idx // 4) * (th + gap), tw, th)
             is_sel = state.quick_focus == idx
-            fg = draw_panel(canvas, rect, palette=pal, state=self._btn_state(rect, state, selected=is_sel), radius=14)
-            sub_col = pal.selected_fg if is_sel else pal.text_sec
-            canvas.blit(fonts.micro.render(title, True, sub_col), (rect.x + 12, rect.y + 14))
-            val_surf = fonts.subtitle.render(val[:10], True, fg)
-            canvas.blit(val_surf, (rect.x + 12, rect.y + 62))
+            fg = draw_panel(canvas, rect, palette=pal, state=self._btn_state(rect, state, selected=is_sel), radius=R_LG)
+            sub = (pal.text_muted if pal.mode == "dark" else (170, 170, 170)) if is_sel else pal.text_muted
+            draw_icon(canvas, icon, rect.x + 26, rect.y + 28, 20, fg)
+            if nav:
+                draw_icon(canvas, "chevron_r", rect.right - 20, rect.y + 28, 14, sub)
+            avail = rect.width - 28
+            if text_width(fonts.value, val) <= avail:
+                blit_text(canvas, fonts.value, val, fg, topleft=(rect.x + 15, rect.bottom - 44))
+                title_y = rect.bottom - 62
+            else:
+                # long values (e.g. look names) wrap onto two smaller lines
+                words, first = val.split(), ""
+                while words and text_width(fonts.subtitle, f"{first} {words[0]}".strip()) <= avail:
+                    first = f"{first} {words.pop(0)}".strip()
+                if not first and words:
+                    first = words.pop(0)
+                rest = " ".join(words)
+                ly = rect.bottom - 42 - (20 if rest else 0)
+                blit_text(canvas, fonts.subtitle, first, fg, topleft=(rect.x + 15, ly), max_w=avail)
+                if rest:
+                    blit_text(canvas, fonts.subtitle, rest, fg, topleft=(rect.x + 15, ly + 20), max_w=avail)
+                title_y = ly - 18
+            blit_text(canvas, fonts.micro, title, sub, topleft=(rect.x + 16, title_y), tracking=1, max_w=rect.width - 24)
             hits.append(HitBox(rect, action, payload))
         return hits
 
+    # ------------------------------------------------------------------ full menu
+
     def _render_full_menu(self, canvas: pygame.Surface, fonts: ThemeFonts, pal: UiPalette, state: UiState) -> list[HitBox]:
         hits: list[HitBox] = []
-        canvas.blit(fonts.title.render("CAMERA MENU", True, pal.fg), (16, 16))
-        r_back = pygame.Rect(520, 10, 106, 38)
-        fg = draw_panel(canvas, r_back, palette=pal, state=self._btn_state(r_back, state), radius=19)
-        t_b = fonts.body_bold.render("BACK", True, fg)
-        canvas.blit(t_b, t_b.get_rect(center=r_back.center))
+        self._header(canvas, fonts, pal, "Menu")
+        r_back = pygame.Rect(_W - _M - 88, 10, 88, 36)
+        self._text_button(canvas, fonts, pal, state, r_back, "Back", icon="chevron_l")
         hits.append(HitBox(r_back, "go_live"))
 
-        tabs = ["SHOOT", "EXPOSURE", "PRESETS", "SYSTEM"]
-        for i, tab_name in enumerate(tabs):
-            tr = pygame.Rect(14, 64 + i * 98, 134, 88)
-            fg = draw_panel(canvas, tr, palette=pal, state=self._btn_state(tr, state, selected=(state.menu_tab == i)), radius=14)
-            ts = fonts.body_bold.render(tab_name, True, fg)
-            canvas.blit(ts, ts.get_rect(center=tr.center))
+        tabs = (("Shoot", "shutter"), ("Exposure", "sliders"), ("Looks", "presets"), ("System", "settings"))
+        for i, (name, icon) in enumerate(tabs):
+            tr = pygame.Rect(_M, 72 + i * 52, 140, 44)
+            fg = draw_panel(canvas, tr, palette=pal, state=self._btn_state(tr, state, selected=(state.menu_tab == i)),
+                            radius=R_MD, border_width=0 if state.menu_tab != i else 1)
+            draw_icon(canvas, icon, tr.x + 22, tr.centery, 16, fg)
+            blit_text(canvas, fonts.body_bold, name, fg, midleft=(tr.x + 40, tr.centery))
             hits.append(HitBox(tr, "menu_tab", i))
+
+        pygame.draw.line(canvas, pal.border_dim, (168, 72), (168, 452), 1)
 
         rows = self._menu_rows_for_tab(state, pal)
         for idx, (row_key, label, val_str) in enumerate(rows[:6]):
-            rr = pygame.Rect(162, 64 + idx * 66, 464, 56)
+            rr = pygame.Rect(180, 72 + idx * 60, _W - _M - 180, 52)
             is_sel = state.menu_row == idx
-            fg = draw_panel(canvas, rr, palette=pal, state=self._btn_state(rr, state, selected=is_sel), radius=12)
-            canvas.blit(fonts.body_bold.render(label, True, fg), (rr.x + 14, rr.y + 18))
-            v_s = fonts.readout.render(val_str[:12], True, fg)
-            canvas.blit(v_s, (rr.right - v_s.get_width() - 62, rr.y + 18))
-
-            r_dec = pygame.Rect(rr.right - 160, rr.y + 8, 42, 40)
-            r_inc = pygame.Rect(rr.right - 52, rr.y + 8, 42, 40)
-            fg_d = draw_panel(canvas, r_dec, palette=pal, state=self._btn_state(r_dec, state), radius=10)
-            fg_i = draw_panel(canvas, r_inc, palette=pal, state=self._btn_state(r_inc, state), radius=10)
-            draw_icon(canvas, "back", r_dec.centerx, r_dec.centery, 16, fg_d)
-            draw_icon(canvas, "chevron_r", r_inc.centerx, r_inc.centery, 16, fg_i)
+            draw_rrect(canvas, rr, pal.surface, radius=R_MD, border=pal.fg if is_sel else pal.border_dim,
+                       border_w=1)
+            if is_sel:
+                draw_rrect(canvas, pygame.Rect(rr.x + 6, rr.y + 14, 3, rr.height - 28), pal.fg, radius=1)
+            blit_text(canvas, fonts.body_bold, label, pal.fg, midleft=(rr.x + 18, rr.centery), max_w=170)
+            if row_key == "open_settings":
+                r_go = pygame.Rect(rr.right - 132, rr.y + 8, 124, 36)
+                self._text_button(canvas, fonts, pal, state, r_go, "Open", icon="chevron_r", radius=R_MD)
+                hits.append(HitBox(r_go, "menu_adj", (row_key, 1, idx)))
+                hits.append(HitBox(pygame.Rect(rr.x, rr.y, rr.width - 136, rr.height), "menu_select", idx))
+                continue
+            r_inc = pygame.Rect(rr.right - 44, rr.y + 8, 36, 36)
+            r_dec = pygame.Rect(rr.right - 44 - 116, rr.y + 8, 36, 36)
+            for r, icon in ((r_dec, "chevron_l"), (r_inc, "chevron_r")):
+                hov = self._hover(r, state)
+                draw_rrect(canvas, r, pal.surface_hover if hov else pal.surface_alt, radius=R_MD)
+                draw_icon(canvas, icon, r.centerx, r.centery, 14, pal.fg)
+            blit_text(canvas, fonts.readout, val_str, pal.fg,
+                      center=((r_dec.right + r_inc.left) // 2, rr.centery + 1), max_w=r_inc.left - r_dec.right - 8)
             hits.append(HitBox(r_dec, "menu_adj", (row_key, -1, idx)))
             hits.append(HitBox(r_inc, "menu_adj", (row_key, 1, idx)))
-            hits.append(HitBox(pygame.Rect(rr.x, rr.y, rr.width - 164, rr.height), "menu_select", idx))
+            hits.append(HitBox(pygame.Rect(rr.x, rr.y, r_dec.x - rr.x - 4, rr.height), "menu_select", idx))
         return hits
 
     def _menu_rows_for_tab(self, state: UiState, pal: UiPalette) -> list[tuple[str, str, str]]:
         if state.menu_tab == 0:
             return [
-                ("mode_scene", "Shoot Mode", "MANUAL" if state.mode == "manual" else state.scene_key.upper()),
-                ("timer", "Self-Timer", f"{state.timer_sec}s" if state.timer_sec else "OFF"),
-                ("burst", "Burst Count", f"{state.burst_count}"),
-                ("zoom", "Digital Zoom", f"{state.zoom:.0f}x"),
-                ("image_size", "Image Size", state.image_size.upper()),
-                ("save_dng", "Save RAW DNG", "ON" if state.save_dng else "OFF"),
+                ("mode_scene", "Shoot mode", _scene_label(state).upper()),
+                ("timer", "Self-timer", f"{state.timer_sec}s" if state.timer_sec else "OFF"),
+                ("burst", "Burst count", f"{state.burst_count}"),
+                ("zoom", "Digital zoom", f"{state.zoom:.0f}×"),
+                ("image_size", "Image size", state.image_size.upper()),
+                ("save_dng", "Save RAW (DNG)", _on_off(state.save_dng).upper()),
             ]
         if state.menu_tab == 1:
             return [
                 ("shutter", "Shutter", format_shutter_us(state.shutter_us)),
                 ("iso", "ISO", str(state.iso)),
-                ("ev", "Exposure Comp", f"{state.ev:+.1f}"),
-                ("wb", "White Balance", f"{state.wb_kelvin}K" if state.wb_kelvin else state.wb_preset.upper()),
+                ("ev", "Exposure comp.", f"{state.ev:+.1f}"),
+                ("wb", "White balance", _wb_label(state).upper()),
                 ("metering", "Metering", METERING_LABELS.get(state.metering_mode, "CTR")),
-                ("sharpen", "Mild Sharpen", "ON" if state.mild_sharpen else "OFF"),
+                ("sharpen", "Mild sharpen", _on_off(state.mild_sharpen).upper()),
             ]
         if state.menu_tab == 2:
             cur_p = self._preset_def(state.look_id)
             return [
-                ("look", "Active Preset", cur_p.short_label),
+                ("look", "Active look", cur_p.short_label),
                 ("look_strength", "Strength", f"{int(round(state.look_strength * 100))}%"),
-                ("polaroid_frame", "Film Frames", "ON" if state.frames_enabled else "OFF"),
-                ("artifacts", "Film Artifacts", "ON" if state.artifacts_enabled else "OFF"),
-                ("live_preview", "Live Preview", "ON" if state.live_look_preview else "OFF"),
-                ("date_stamp", "Date Stamp", "ON" if state.date_stamp else "OFF"),
+                ("polaroid_frame", "Film frames", _on_off(state.frames_enabled).upper()),
+                ("artifacts", "Film artifacts", _on_off(state.artifacts_enabled).upper()),
+                ("live_preview", "Live preview", _on_off(state.live_look_preview).upper()),
+                ("date_stamp", "Date stamp", _on_off(state.date_stamp).upper()),
             ]
         return [
-            ("theme", "UI Theme", pal.mode.upper()),
-            ("rotation", "Sensor Flip", f"{state.rotation_deg} DEG"),
-            ("calibration", "Flat-Field Cal", "ON" if state.calibration_enabled else "OFF"),
-            ("sync", "Cloud Sync", "ON" if state.sync_enabled else "OFF"),
-            ("open_settings", "All Settings", "OPEN >"),
+            ("theme", "Theme", pal.mode.upper()),
+            ("rotation", "Sensor flip", f"{state.rotation_deg}°"),
+            ("calibration", "Flat-field cal.", _on_off(state.calibration_enabled).upper()),
+            ("sync", "Cloud sync", _on_off(state.sync_enabled).upper()),
+            ("open_settings", "All settings", "OPEN"),
         ]
+
+    # ------------------------------------------------------------------ manual
 
     def _render_manual(self, canvas: pygame.Surface, fonts: ThemeFonts, pal: UiPalette, state: UiState) -> list[HitBox]:
         hits: list[HitBox] = []
-        dock = pygame.Rect(0, 316, 640, 164)
-        draw_alpha_rect(canvas, dock, pal.bar_rgba)
-        pygame.draw.line(canvas, pal.border_dim, (0, 316), (640, 316), 1)
+        shade = (0, 0, 0) if pal.mode == "dark" else (255, 255, 255)
+        if pal.mode == "dark":
+            draw_vgradient(canvas, pygame.Rect(0, 262, _W, 36), shade, 0, pal.scrim_rgba[3])
+        draw_alpha_rect(canvas, pygame.Rect(0, 298, _W, _H - 298), pal.scrim_rgba)
+        draw_hairline(canvas, pal, 0, _W, 298)
 
-        canvas.blit(fonts.badge.render("MANUAL DIALS  ·  WHEEL OR +/-", True, pal.text_sec), (14, 330))
+        blit_text(canvas, fonts.micro, "MANUAL EXPOSURE", pal.fg, midleft=(_M, 318), tracking=2)
+        blit_text(canvas, fonts.caption, "Scroll or tap − / + to adjust", pal.text_muted, midleft=(_M, 336))
 
-        r_auto = pygame.Rect(334, 324, 92, 34)
-        fg = draw_panel(canvas, r_auto, palette=pal, state=self._btn_state(r_auto, state), radius=17)
-        t_a = fonts.badge.render("AUTO", True, fg)
-        canvas.blit(t_a, t_a.get_rect(center=r_auto.center))
+        r_auto = pygame.Rect(368, 304, 76, 36)
+        self._text_button(canvas, fonts, pal, state, r_auto, "Auto")
         hits.append(HitBox(r_auto, "set_auto"))
-
-        r_shot = pygame.Rect(434, 324, 96, 34)
-        fg = draw_panel(canvas, r_shot, palette=pal, state=self._btn_state(r_shot, state, selected=True), radius=17)
-        t_sh = fonts.badge.render("SHOT", True, fg)
-        canvas.blit(t_sh, t_sh.get_rect(center=r_shot.center))
+        r_shot = pygame.Rect(450, 304, 84, 36)
+        self._text_button(canvas, fonts, pal, state, r_shot, "Shoot", icon="shutter", primary=True)
         hits.append(HitBox(r_shot, "shutter"))
-
-        r_done = pygame.Rect(538, 324, 90, 34)
-        fg = draw_panel(canvas, r_done, palette=pal, state=self._btn_state(r_done, state), radius=17)
-        t_d = fonts.badge.render("DONE", True, fg)
-        canvas.blit(t_d, t_d.get_rect(center=r_done.center))
+        r_done = pygame.Rect(540, 304, 84, 36)
+        self._text_button(canvas, fonts, pal, state, r_done, "Done")
         hits.append(HitBox(r_done, "go_live"))
 
         dials = [
             ("SHUTTER", format_shutter_us(state.shutter_us)),
             ("ISO", str(state.iso)),
             ("EV", f"{state.ev:+.1f}"),
-            ("WB", f"{state.wb_kelvin}K" if state.wb_kelvin else state.wb_preset.upper()[:5]),
+            ("WB", _wb_label(state).upper()),
             ("METER", METERING_LABELS.get(state.metering_mode, "CTR")),
         ]
+        gap = 8
+        dw = (_W - 2 * _M - 4 * gap) // 5
         for idx, (name, val) in enumerate(dials):
-            dr = pygame.Rect(10 + idx * 125, 366, 118, 106)
+            dr = pygame.Rect(_M + idx * (dw + gap), 352, dw, 116)
             is_sel = state.manual_dial == idx
-            fg = draw_panel(canvas, dr, palette=pal, state=self._btn_state(dr, state, selected=is_sel), radius=14)
-            sub_col = pal.selected_fg if is_sel else pal.text_muted
-            canvas.blit(fonts.micro.render(name, True, sub_col), (dr.x + 12, dr.y + 10))
-            canvas.blit(fonts.readout.render(val[:7], True, fg), (dr.x + 12, dr.y + 34))
+            fg = draw_panel(canvas, dr, palette=pal, state=self._btn_state(dr, state, selected=is_sel), radius=R_LG)
+            sub = (170, 170, 170) if (is_sel and pal.mode == "light") else pal.text_muted
+            blit_text(canvas, fonts.micro, name, sub, topleft=(dr.x + 12, dr.y + 12), tracking=1)
+            vf = fonts.readout_lg if text_width(fonts.readout_lg, val) <= dr.width - 20 else fonts.readout
+            blit_text(canvas, vf, val, fg, midleft=(dr.x + 11, dr.y + 46), max_w=dr.width - 18)
 
-            r_m = pygame.Rect(dr.x + 8, dr.bottom - 38, 46, 30)
-            r_p = pygame.Rect(dr.right - 54, dr.bottom - 38, 46, 30)
-            fg_m = draw_panel(canvas, r_m, palette=pal, state="normal" if is_sel else self._btn_state(r_m, state), radius=9)
-            fg_p = draw_panel(canvas, r_p, palette=pal, state="normal" if is_sel else self._btn_state(r_p, state), radius=9)
-            tm = fonts.body_bold.render("-", True, fg_m)
-            tp = fonts.body_bold.render("+", True, fg_p)
-            canvas.blit(tm, tm.get_rect(center=r_m.center))
-            canvas.blit(tp, tp.get_rect(center=r_p.center))
+            r_m = pygame.Rect(dr.x + 8, dr.bottom - 44, (dr.width - 24) // 2, 36)
+            r_p = pygame.Rect(dr.right - 8 - r_m.width, dr.bottom - 44, r_m.width, 36)
+            for r, icon in ((r_m, "minus"), (r_p, "plus")):
+                if is_sel:
+                    draw_rrect(canvas, r, None, radius=R_MD, border=pal.border_mid)
+                    ic = pal.selected_fg
+                else:
+                    draw_rrect(canvas, r, pal.surface_hover if self._hover(r, state) else pal.surface_alt, radius=R_MD)
+                    ic = pal.fg
+                draw_icon(canvas, icon, r.centerx, r.centery, 14, ic)
             hits.append(HitBox(r_m, "manual_adj", (idx, -1)))
             hits.append(HitBox(r_p, "manual_adj", (idx, 1)))
-            hits.append(HitBox(pygame.Rect(dr.x, dr.y, dr.width, dr.height - 40), "manual_select", idx))
+            hits.append(HitBox(pygame.Rect(dr.x, dr.y, dr.width, dr.height - 48), "manual_select", idx))
         return hits
+
+    # ------------------------------------------------------------------ gallery
 
     def _render_gallery(
         self,
@@ -734,129 +1014,156 @@ class UiRenderer:
         now_mono: float,
     ) -> list[HitBox]:
         hits: list[HitBox] = []
-        canvas.blit(fonts.title.render(f"GALLERY ({len(photos)})", True, pal.fg), (16, 16))
-
-        r_back = pygame.Rect(520, 10, 106, 38)
-        fg = draw_panel(canvas, r_back, palette=pal, state=self._btn_state(r_back, state), radius=19)
-        t_b = fonts.body_bold.render("BACK", True, fg)
-        canvas.blit(t_b, t_b.get_rect(center=r_back.center))
-        hits.append(HitBox(r_back, "gallery_back"))
+        r_back = pygame.Rect(_W - _M - 88, 10, 88, 36)
 
         if not photos:
-            box = pygame.Rect(140, 180, 360, 100)
-            draw_panel(canvas, box, palette=pal, radius=16)
-            t = fonts.body_bold.render("NO PHOTOS SAVED YET", True, pal.text_sec)
-            canvas.blit(t, t.get_rect(center=box.center))
+            self._header(canvas, fonts, pal, "Gallery", "0 photos")
+            self._text_button(canvas, fonts, pal, state, r_back, "Back", icon="chevron_l")
+            hits.append(HitBox(r_back, "gallery_back"))
+            draw_circle(canvas, (_W // 2, 218), 36, pal.surface, pal.border_dim)
+            draw_icon(canvas, "gallery", _W // 2, 218, 30, pal.text_sec)
+            blit_text(canvas, fonts.subtitle, "No photos yet", pal.fg, center=(_W // 2, 280))
+            blit_text(canvas, fonts.caption, "Photos you take will appear here.", pal.text_muted, center=(_W // 2, 304))
             return hits
 
         if state.gallery_fullscreen:
-            idx = max(0, min(len(photos) - 1, state.gallery_index))
-            rec = photos[idx]
-            pdef = self._preset_def(rec.look_id)
-            full_surf = self._load_full_surface(rec.abs_path, (540, 356))
-            frame_rect = pygame.Rect(50, 56, 540, 356)
-            pygame.draw.rect(canvas, pal.surface, frame_rect, border_radius=10)
-            if full_surf is not None:
-                canvas.blit(full_surf, full_surf.get_rect(center=frame_rect.center))
-            pygame.draw.rect(canvas, pal.border_dim, frame_rect, 1, border_radius=10)
+            return self._render_gallery_full(canvas, fonts, pal, state, photos, now_mono, r_back)
 
-            # Cosmetic gallery-only instant developing veil (~6.5s fade from milky white)
-            dev_end = max(state.developing_until_mono, state.recent_instant_rel_paths.get(rec.rel_path, 0.0))
-            if pdef.developing_anim and now_mono < dev_end:
-                rem = dev_end - now_mono
-                frac = max(0.0, min(1.0, rem / max(0.5, state.developing_duration_sec)))
-                veil_alpha = int(round(235 * (frac ** 1.25)))
-                draw_alpha_rect(canvas, frame_rect, (244, 243, 238, veil_alpha), radius=10)
-                badge_r = pygame.Rect(frame_rect.centerx - 92, frame_rect.y + 12, 184, 28)
-                draw_alpha_rect(canvas, badge_r, pal.scrim_rgba, radius=14)
-                dt_txt = fonts.badge.render(f"DEVELOPING... {rem:.1f}s", True, pal.fg)
-                canvas.blit(dt_txt, dt_txt.get_rect(center=badge_r.center))
-
-            if state.gallery_show_info:
-                info_r = pygame.Rect(64, 300, 512, 102)
-                draw_alpha_rect(canvas, info_r, pal.scrim_rgba, radius=12)
-                pygame.draw.rect(canvas, pal.border_mid, info_r, 1, border_radius=12)
-                l1 = f"{rec.filename} · {rec.width}x{rec.height} · {rec.size_bytes // 1024}KB"
-                l2 = f"{pdef.label.upper()} ({rec.scene_mode.upper()}) · ISO {rec.iso} · {format_shutter_us(rec.shutter_us)}"
-                l3 = f"SYNC: {rec.sync_status.upper()} · SEED: {rec.render_seed} · {rec.captured_at[:19]}"
-                canvas.blit(fonts.badge.render(l1[:56], True, pal.fg), (info_r.x + 14, info_r.y + 12))
-                canvas.blit(fonts.badge.render(l2[:56], True, pal.text_sec), (info_r.x + 14, info_r.y + 40))
-                canvas.blit(fonts.badge.render(l3[:56], True, pal.text_sec), (info_r.x + 14, info_r.y + 68))
-
-            if pdef.developing_anim:
-                btns = [
-                    (pygame.Rect(14, 424, 88, 44), "< PREV", "gallery_step", -1),
-                    (pygame.Rect(108, 424, 88, 44), "NEXT >", "gallery_step", 1),
-                    (pygame.Rect(202, 424, 96, 44), "INFO", "gallery_toggle_info", None),
-                    (pygame.Rect(304, 424, 108, 44), "DEVELOP", "gallery_replay_dev", None),
-                    (pygame.Rect(418, 424, 102, 44), "DELETE", "gallery_ask_delete", None),
-                    (pygame.Rect(526, 424, 100, 44), "GRID", "gallery_grid", None),
-                ]
-            else:
-                btns = [
-                    (pygame.Rect(14, 424, 104, 44), "< PREV", "gallery_step", -1),
-                    (pygame.Rect(126, 424, 104, 44), "NEXT >", "gallery_step", 1),
-                    (pygame.Rect(238, 424, 120, 44), "INFO", "gallery_toggle_info", None),
-                    (pygame.Rect(366, 424, 128, 44), "DELETE", "gallery_ask_delete", None),
-                    (pygame.Rect(502, 424, 124, 44), "GRID", "gallery_grid", None),
-                ]
-            for rect, lbl, act, pay in btns:
-                sel = act == "gallery_toggle_info" and state.gallery_show_info
-                fg = draw_panel(canvas, rect, palette=pal, state=self._btn_state(rect, state, selected=sel), radius=12)
-                t = fonts.badge.render(lbl, True, fg)
-                canvas.blit(t, t.get_rect(center=rect.center))
-                hits.append(HitBox(rect, act, pay))
-
-            if state.gallery_confirm_delete:
-                dlg = pygame.Rect(140, 150, 360, 170)
-                draw_alpha_rect(canvas, dlg, pal.scrim_rgba, radius=18)
-                pygame.draw.rect(canvas, pal.border_bright, dlg, 1, border_radius=18)
-                t1 = fonts.title.render("DELETE THIS PHOTO?", True, pal.fg)
-                canvas.blit(t1, t1.get_rect(center=(dlg.centerx, dlg.y + 52)))
-                r_no = pygame.Rect(dlg.x + 28, dlg.bottom - 62, 140, 44)
-                r_yes = pygame.Rect(dlg.right - 168, dlg.bottom - 62, 140, 44)
-                fg_n = draw_panel(canvas, r_no, palette=pal, state=self._btn_state(r_no, state), radius=12)
-                fg_y = draw_panel(canvas, r_yes, palette=pal, state=self._btn_state(r_yes, state, selected=True), radius=12)
-                canvas.blit(fonts.body_bold.render("CANCEL", True, fg_n), fonts.body_bold.render("CANCEL", True, fg_n).get_rect(center=r_no.center))
-                canvas.blit(fonts.body_bold.render("DELETE", True, fg_y), fonts.body_bold.render("DELETE", True, fg_y).get_rect(center=r_yes.center))
-                hits = [HitBox(r_no, "gallery_cancel_delete"), HitBox(r_yes, "gallery_confirm_delete")]
-            return hits
-
-        # Grid mode: 6 per page
         per_page = 6
         total_pages = max(1, (len(photos) + per_page - 1) // per_page)
         page = max(0, min(total_pages - 1, state.gallery_page))
         state.gallery_page = page
 
-        r_prev = pygame.Rect(306, 10, 96, 38)
-        r_next = pygame.Rect(410, 10, 96, 38)
-        fg_p = draw_panel(canvas, r_prev, palette=pal, state=self._btn_state(r_prev, state, disabled=(page == 0)), radius=19)
-        fg_n = draw_panel(canvas, r_next, palette=pal, state=self._btn_state(r_next, state, disabled=(page >= total_pages - 1)), radius=19)
-        tp = fonts.badge.render("< PREV", True, fg_p)
-        tn = fonts.badge.render("NEXT >", True, fg_n)
-        canvas.blit(tp, tp.get_rect(center=r_prev.center))
-        canvas.blit(tn, tn.get_rect(center=r_next.center))
+        n = len(photos)
+        self._header(canvas, fonts, pal, "Gallery", f"{n} photo{'s' if n != 1 else ''}", max_w=320)
+        self._text_button(canvas, fonts, pal, state, r_back, "Back", icon="chevron_l")
+        hits.append(HitBox(r_back, "gallery_back"))
+
+        r_next = pygame.Rect(r_back.x - 12 - 36, 10, 36, 36)
+        r_prev = pygame.Rect(r_next.x - 64 - 36, 10, 36, 36)
+        for r, icon, dis in ((r_prev, "chevron_l", page == 0), (r_next, "chevron_r", page >= total_pages - 1)):
+            draw_button(canvas, r, pal, icon=icon, icon_size=14, disabled=dis, hover=self._hover(r, state))
+        blit_text(canvas, fonts.readout_sm, f"{page + 1} / {total_pages}", pal.text_sec,
+                  center=((r_prev.right + r_next.left) // 2, 28))
         hits.append(HitBox(r_prev, "gallery_page", -1))
         hits.append(HitBox(r_next, "gallery_page", 1))
 
+        gap = 12
+        cw = (_W - 2 * _M - 2 * gap) // 3
+        ch = 196
         start = page * per_page
         for i, rec in enumerate(photos[start : start + per_page]):
             abs_idx = start + i
-            col = i % 3
-            row = i // 3
-            card = pygame.Rect(16 + col * 206, 60 + row * 204, 196, 192)
+            card = pygame.Rect(_M + (i % 3) * (cw + gap), 68 + (i // 3) * (ch + gap), cw, ch)
             is_sel = state.gallery_index == abs_idx
-            fg = draw_panel(canvas, card, palette=pal, state=self._btn_state(card, state, selected=is_sel), radius=12)
-            ts = self._load_thumb_surface(rec.thumb_path, (180, 134))
+            hov = self._hover(card, state)
+            draw_rrect(canvas, card, pal.surface_hover if hov else pal.surface, radius=R_LG,
+                       border=pal.fg if is_sel else pal.border_dim, border_w=2 if is_sel else 1)
+            mat = pygame.Rect(card.x + 6, card.y + 6, card.width - 12, 136)
+            draw_rrect(canvas, mat, pal.mat, radius=R_MD)
+            ts = self._load_thumb_surface(rec.thumb_path, (mat.width - 12, mat.height - 12))
             if ts is not None:
-                canvas.blit(ts, ts.get_rect(center=(card.centerx, card.y + 74)))
-            sub_col = pal.selected_fg if is_sel else pal.text_sec
-            canvas.blit(fonts.badge.render(rec.filename[-15:-4], True, fg), (card.x + 10, card.bottom - 44))
+                canvas.blit(ts, ts.get_rect(center=mat.center))
+            day, tm = _fmt_captured(rec)
             pdef = self._preset_def(rec.look_id)
-            badge = f"{pdef.short_label[:8]} · {rec.sync_status.upper()[:5]}"
-            canvas.blit(fonts.readout_sm.render(badge, True, sub_col), (card.x + 10, card.bottom - 24))
+            blit_text(canvas, fonts.card_title, f"{day}  {tm}".strip(), pal.fg, midleft=(card.x + 12, card.y + 158),
+                      max_w=card.width - 24)
+            meta = f"{pdef.label}  ·  {rec.sync_status.title()}"
+            blit_text(canvas, fonts.caption, meta, pal.text_muted, midleft=(card.x + 12, card.y + 177),
+                      max_w=card.width - 24)
             hits.append(HitBox(card, "gallery_open_idx", abs_idx))
         return hits
+
+    def _render_gallery_full(
+        self,
+        canvas: pygame.Surface,
+        fonts: ThemeFonts,
+        pal: UiPalette,
+        state: UiState,
+        photos: list[PhotoRecord],
+        now_mono: float,
+        r_back: pygame.Rect,
+    ) -> list[HitBox]:
+        hits: list[HitBox] = []
+        idx = max(0, min(len(photos) - 1, state.gallery_index))
+        rec = photos[idx]
+        pdef = self._preset_def(rec.look_id)
+        day, tm = _fmt_captured(rec)
+        self._header(canvas, fonts, pal, f"{day}  {tm}".strip(), f"{idx + 1} of {len(photos)}", max_w=440)
+        self._text_button(canvas, fonts, pal, state, r_back, "Back", icon="chevron_l")
+        hits.append(HitBox(r_back, "gallery_back"))
+
+        frame_rect = pygame.Rect(_M, 64, _W - 2 * _M, 348)
+        draw_rrect(canvas, frame_rect, pal.mat, radius=R_LG)
+        full_surf = self._load_full_surface(rec.abs_path, (frame_rect.width - 16, frame_rect.height - 16))
+        img_rect = frame_rect
+        if full_surf is not None:
+            img_rect = full_surf.get_rect(center=frame_rect.center)
+            canvas.blit(full_surf, img_rect)
+
+        # Cosmetic instant "developing" veil (~6.5 s fade from milky white)
+        dev_end = max(state.developing_until_mono, state.recent_instant_rel_paths.get(rec.rel_path, 0.0))
+        if pdef.developing_anim and now_mono < dev_end:
+            rem = dev_end - now_mono
+            frac = max(0.0, min(1.0, rem / max(0.5, state.developing_duration_sec)))
+            if self._veil is None or self._veil.get_size() != img_rect.size:
+                self._veil = pygame.Surface(img_rect.size)
+                self._veil.fill((244, 243, 238))
+            self._veil.set_alpha(int(round(235 * (frac ** 1.25))))
+            canvas.blit(self._veil, img_rect.topleft)
+            badge = pygame.Rect(0, 0, 176, 30)
+            badge.midtop = (frame_rect.centerx, frame_rect.y + 12)
+            draw_rrect(canvas, badge, pal.selected_bg, radius=15)
+            blit_text(canvas, fonts.badge, f"Developing  {rem:.1f}s", pal.selected_fg, center=badge.center)
+
+        if state.gallery_show_info:
+            info_r = pygame.Rect(frame_rect.x + 6, frame_rect.bottom - 108, frame_rect.width - 12, 102)
+            draw_rrect(canvas, info_r, pal.surface, radius=R_LG, border=pal.border_dim)
+            cells = [
+                ("FILE", rec.filename),
+                ("LOOK", pdef.label),
+                ("MODE", rec.scene_mode.title()),
+                ("SIZE", f"{rec.width}×{rec.height}  ·  {rec.size_bytes // 1024} KB"),
+                ("ISO", str(rec.iso)),
+                ("SHUTTER", format_shutter_us(rec.shutter_us)),
+                ("SYNC", rec.sync_status.title()),
+                ("SEED", str(rec.render_seed)),
+            ]
+            col_w = [196, 140, 100, 132]
+            for ci, (k, v) in enumerate(cells):
+                col, row = ci % 4, ci // 4
+                cx = info_r.x + 16 + sum(col_w[:col])
+                cy = info_r.y + 14 + row * 44
+                blit_text(canvas, fonts.micro, k, pal.text_muted, topleft=(cx, cy), tracking=1)
+                blit_text(canvas, fonts.caption, v, pal.fg, topleft=(cx, cy + 15), max_w=col_w[col] - 12)
+
+        btns: list[tuple[str, str, str, object]] = [
+            ("Prev", "chevron_l", "gallery_step", -1),
+            ("Next", "chevron_r", "gallery_step", 1),
+            ("Info", "info", "gallery_toggle_info", None),
+        ]
+        if pdef.developing_anim:
+            btns.append(("Develop", "develop", "gallery_replay_dev", None))
+        btns += [("Delete", "trash", "gallery_ask_delete", None), ("Grid", "grid", "gallery_grid", None)]
+        gap = 8
+        bw = (_W - 2 * _M - gap * (len(btns) - 1)) // len(btns)
+        for i, (lbl, icon, act, pay) in enumerate(btns):
+            rect = pygame.Rect(_M + i * (bw + gap), 422, bw, 44)
+            sel = act == "gallery_toggle_info" and state.gallery_show_info
+            self._text_button(canvas, fonts, pal, state, rect, lbl, icon=icon, selected=sel, radius=12)
+            hits.append(HitBox(rect, act, pay))
+
+        if state.gallery_confirm_delete:
+            hits = self._dialog(
+                canvas, fonts, pal, state,
+                icon="trash", title="Delete this photo?",
+                body="The photo and its files are removed from the card.",
+                cancel=("Cancel", "gallery_cancel_delete"),
+                confirm=("Delete", "gallery_confirm_delete"),
+            )
+        return hits
+
+    # ------------------------------------------------------------------ settings
 
     def _render_settings(
         self,
@@ -868,99 +1175,124 @@ class UiRenderer:
         sync_summary: dict[str, int],
     ) -> list[HitBox]:
         hits: list[HitBox] = []
-        canvas.blit(fonts.title.render("SETTINGS", True, pal.fg), (16, 16))
-        r_back = pygame.Rect(520, 10, 106, 38)
-        fg = draw_panel(canvas, r_back, palette=pal, state=self._btn_state(r_back, state), radius=19)
-        t_b = fonts.body_bold.render("BACK", True, fg)
-        canvas.blit(t_b, t_b.get_rect(center=r_back.center))
+        self._header(canvas, fonts, pal, "Settings")
+        r_back = pygame.Rect(_W - _M - 88, 10, 88, 36)
+        self._text_button(canvas, fonts, pal, state, r_back, "Back", icon="chevron_l")
         hits.append(HitBox(r_back, "go_live"))
 
-        wifi_lbl = f"ON ({stats.wifi_ssid or 'LINK'})" if stats.wifi_connected else "OFFLINE"
-        disk_lbl = f"{stats.disk_free_mb / 1024.0:.1f} GB FREE"
+        wifi_lbl = (stats.wifi_ssid or "Connected") if stats.wifi_connected else "Offline"
+        disk_lbl = f"{stats.disk_free_mb / 1024.0:.1f} GB free"
         cur_p = self._preset_def(state.look_id)
 
-        # (key, label, value_text_or_bool)
-        items: list[tuple[str, str, str | bool]] = [
-            ("theme", "Appearance Theme", f"{pal.mode.upper()} MODE"),
-            ("date_stamp", "Date / Caption Stamp", state.date_stamp),
-            ("frames", "Film & Card Frames", state.frames_enabled),
-            ("artifacts", "Grain / Leaks / Chemistry", state.artifacts_enabled),
-            ("pack_counter", "Instant Pack Counter (8/8)", state.pack_counter_enabled),
-            ("image_size", "Image Resolution", state.image_size.upper()),
-            ("save_dng", "Save RAW DNG", state.save_dng),
-            ("save_orig", "Save Unfiltered Original", state.save_original),
-            ("look", "Active Preset", cur_p.label),
-            ("rotation", "Sensor Orientation", f"{state.rotation_deg} DEG"),
-            ("calibration", "Flat-Field Calibration", state.calibration_enabled),
-            ("sync", "Google Drive Sync", state.sync_enabled),
-            ("wifi_info", "Wi-Fi Status", wifi_lbl),
-            ("storage_info", "Storage Available", disk_lbl),
-            ("shutdown", "Safe Power Off", "SHUTDOWN >"),
-            ("about", f"About RetroCam v{self.cfg.app.version}", "PI 3B+ / OV5647"),
+        # (key, label, value_text_or_bool, navigable)
+        items: list[tuple[str, str, str | bool, bool]] = [
+            ("theme", "Appearance", f"{pal.mode.title()}", True),
+            ("date_stamp", "Date / caption stamp", state.date_stamp, False),
+            ("frames", "Film & card frames", state.frames_enabled, False),
+            ("artifacts", "Grain, leaks & chemistry", state.artifacts_enabled, False),
+            ("pack_counter", "Instant pack counter", state.pack_counter_enabled, False),
+            ("image_size", "Image resolution", state.image_size.upper(), True),
+            ("save_dng", "Save RAW (DNG)", state.save_dng, False),
+            ("save_orig", "Save unfiltered original", state.save_original, False),
+            ("look", "Active look", cur_p.label, True),
+            ("rotation", "Sensor orientation", f"{state.rotation_deg}°", True),
+            ("calibration", "Flat-field calibration", state.calibration_enabled, False),
+            ("sync", "Google Drive sync", state.sync_enabled, False),
+            ("wifi_info", "Wi-Fi", wifi_lbl, False),
+            ("storage_info", "Storage", disk_lbl, False),
+            ("shutdown", "Safe power off", "", True),
+            ("about", "About", f"RetroCam v{self.cfg.app.version}  ·  Pi 3B+", False),
         ]
 
-        per_page = 6
+        per_page = 7
         max_scroll = max(0, len(items) - per_page)
         state.settings_scroll = max(0, min(max_scroll, state.settings_scroll))
 
-        r_up = pygame.Rect(344, 10, 80, 38)
-        r_dn = pygame.Rect(432, 10, 80, 38)
-        fg_u = draw_panel(canvas, r_up, palette=pal, state=self._btn_state(r_up, state, disabled=(state.settings_scroll == 0)), radius=19)
-        fg_d = draw_panel(canvas, r_dn, palette=pal, state=self._btn_state(r_dn, state, disabled=(state.settings_scroll >= max_scroll)), radius=19)
-        tu = fonts.badge.render("UP", True, fg_u)
-        td = fonts.badge.render("DOWN", True, fg_d)
-        canvas.blit(tu, tu.get_rect(center=r_up.center))
-        canvas.blit(td, td.get_rect(center=r_dn.center))
+        r_dn = pygame.Rect(r_back.x - 12 - 36, 10, 36, 36)
+        r_up = pygame.Rect(r_dn.x - 8 - 36, 10, 36, 36)
+        draw_button(canvas, r_up, pal, icon="chevron_u", icon_size=14, disabled=state.settings_scroll == 0,
+                    hover=self._hover(r_up, state))
+        draw_button(canvas, r_dn, pal, icon="chevron_d", icon_size=14, disabled=state.settings_scroll >= max_scroll,
+                    hover=self._hover(r_dn, state))
         hits.append(HitBox(r_up, "settings_scroll", -2))
         hits.append(HitBox(r_dn, "settings_scroll", 2))
 
-        for row_i, (key, label, val) in enumerate(items[state.settings_scroll : state.settings_scroll + per_page]):
+        row_h = 56
+        group = pygame.Rect(_M, 68, _W - 2 * _M - 10, row_h * per_page)
+        draw_rrect(canvas, group, pal.surface, radius=R_LG, border=pal.border_dim)
+
+        # scroll indicator
+        track = pygame.Rect(_W - _M - 3, group.y + 6, 3, group.height - 12)
+        draw_rrect(canvas, track, pal.border_dim, radius=1)
+        th = max(24, int(track.height * per_page / len(items)))
+        ty = track.y + int((track.height - th) * (state.settings_scroll / max(1, max_scroll)))
+        draw_rrect(canvas, pygame.Rect(track.x, ty, 3, th), pal.text_sec, radius=1)
+
+        for row_i, (key, label, val, nav) in enumerate(items[state.settings_scroll : state.settings_scroll + per_page]):
             abs_i = state.settings_scroll + row_i
-            rr = pygame.Rect(16, 62 + row_i * 66, 608, 56)
-            is_sel = state.settings_row == abs_i and not isinstance(val, bool)
-            fg = draw_panel(canvas, rr, palette=pal, state=self._btn_state(rr, state, selected=is_sel), radius=12)
-            canvas.blit(fonts.body_bold.render(label, True, fg), (rr.x + 16, rr.y + 18))
+            rr = pygame.Rect(group.x, group.y + row_i * row_h, group.width, row_h)
+            if row_i > 0:
+                draw_hairline(canvas, pal, rr.x + 16, rr.right - 16, rr.y)
+            hl = (state.settings_row == abs_i and not isinstance(val, bool)) or self._hover(rr, state)
+            if hl:
+                draw_rrect(canvas, rr.inflate(-8, -8), pal.surface_alt if not self._hover(rr, state) else pal.surface_hover,
+                           radius=R_MD)
+            lab_col = pal.fg
+            blit_text(canvas, fonts.body_bold, label, lab_col, midleft=(rr.x + 18, rr.centery), max_w=290)
+            right = rr.right - 18
             if isinstance(val, bool):
-                draw_toggle_switch(canvas, pygame.Rect(rr.right - 64, rr.y + 15, 48, 26), val, pal)
+                draw_toggle_switch(canvas, pygame.Rect(right - 44, rr.centery - 12, 44, 24), val, pal)
             else:
-                vs = fonts.readout.render(val[:18], True, fg)
-                canvas.blit(vs, (rr.right - vs.get_width() - 18, rr.y + 18))
+                if nav:
+                    draw_icon(canvas, "chevron_r", right - 6, rr.centery, 14, pal.text_muted)
+                    right -= 22
+                if key == "shutdown":
+                    draw_icon(canvas, "power", right - 8, rr.centery, 16, pal.text_sec)
+                if val:
+                    blit_text(canvas, fonts.body, str(val), pal.text_sec, midright=(right, rr.centery), max_w=250)
             hits.append(HitBox(rr, "settings_activate", (key, abs_i)))
 
         if state.confirm_shutdown:
-            dlg = pygame.Rect(130, 145, 380, 180)
-            draw_alpha_rect(canvas, dlg, pal.scrim_rgba, radius=18)
-            pygame.draw.rect(canvas, pal.border_bright, dlg, 1, border_radius=18)
-            t1 = fonts.title.render("SAFE POWER OFF?", True, pal.fg)
-            t2 = fonts.body.render("Flushes photos & sync DB before poweroff.", True, pal.text_sec)
-            canvas.blit(t1, t1.get_rect(center=(dlg.centerx, dlg.y + 44)))
-            canvas.blit(t2, t2.get_rect(center=(dlg.centerx, dlg.y + 82)))
-            r_no = pygame.Rect(dlg.x + 26, dlg.bottom - 62, 150, 46)
-            r_yes = pygame.Rect(dlg.right - 176, dlg.bottom - 62, 150, 46)
-            fg_n = draw_panel(canvas, r_no, palette=pal, state=self._btn_state(r_no, state), radius=12)
-            fg_y = draw_panel(canvas, r_yes, palette=pal, state=self._btn_state(r_yes, state, selected=True), radius=12)
-            canvas.blit(fonts.body_bold.render("CANCEL", True, fg_n), fonts.body_bold.render("CANCEL", True, fg_n).get_rect(center=r_no.center))
-            canvas.blit(fonts.body_bold.render("POWER OFF", True, fg_y), fonts.body_bold.render("POWER OFF", True, fg_y).get_rect(center=r_yes.center))
-            hits = [HitBox(r_no, "shutdown_cancel"), HitBox(r_yes, "shutdown_confirm")]
+            hits = self._dialog(
+                canvas, fonts, pal, state,
+                icon="power", title="Power off RetroCam?",
+                body="Photos and the sync queue are saved first.",
+                cancel=("Cancel", "shutdown_cancel"),
+                confirm=("Power off", "shutdown_confirm"),
+            )
         return hits
+
+    # ------------------------------------------------------------------ error
 
     def _render_error_screen(self, canvas: pygame.Surface, fonts: ThemeFonts, pal: UiPalette, state: UiState) -> list[HitBox]:
         hits: list[HitBox] = []
-        box = pygame.Rect(70, 110, 500, 250)
-        draw_panel(canvas, box, palette=pal, radius=20, border_width=1)
-        draw_icon(canvas, "warn", box.centerx, box.y + 48, 34, pal.fg)
-        t1 = fonts.title.render("CAMERA ATTENTION", True, pal.fg)
-        canvas.blit(t1, t1.get_rect(center=(box.centerx, box.y + 98)))
-        msg = state.fatal_error or "Camera unavailable. Check ribbon cable."
-        t2 = fonts.body.render(msg[:46], True, pal.text_sec)
-        canvas.blit(t2, t2.get_rect(center=(box.centerx, box.y + 138)))
+        box = pygame.Rect(100, 84, 440, 280)
+        draw_rrect(canvas, box, pal.surface, radius=20, border=pal.border_dim)
+        draw_circle(canvas, (box.centerx, box.y + 54), 30, pal.surface_alt)
+        draw_icon(canvas, "warn", box.centerx, box.y + 52, 28, pal.fg)
+        blit_text(canvas, fonts.title, "Camera needs attention", pal.fg, center=(box.centerx, box.y + 112))
+        msg = state.fatal_error or "Camera unavailable. Check the ribbon cable."
+        # wrap the message onto at most two lines
+        words, lines, cur = msg.split(), [], ""
+        for w in words:
+            trial = f"{cur} {w}".strip()
+            if text_width(fonts.body, trial) <= box.width - 64 or not cur:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
+        if len(lines) > 2:
+            lines = [lines[0], " ".join(lines[1:])]
+        for li, line in enumerate(lines[:2]):
+            blit_text(canvas, fonts.body, line, pal.text_sec, center=(box.centerx, box.y + 144 + li * 22),
+                      max_w=box.width - 64)
 
-        r_retry = pygame.Rect(box.x + 40, box.bottom - 66, 200, 48)
-        r_set = pygame.Rect(box.right - 240, box.bottom - 66, 200, 48)
-        fg_r = draw_panel(canvas, r_retry, palette=pal, state=self._btn_state(r_retry, state, selected=True), radius=14)
-        fg_s = draw_panel(canvas, r_set, palette=pal, state=self._btn_state(r_set, state), radius=14)
-        canvas.blit(fonts.body_bold.render("RETRY CAMERA", True, fg_r), fonts.body_bold.render("RETRY CAMERA", True, fg_r).get_rect(center=r_retry.center))
-        canvas.blit(fonts.body_bold.render("SETTINGS", True, fg_s), fonts.body_bold.render("SETTINGS", True, fg_s).get_rect(center=r_set.center))
+        r_retry = pygame.Rect(box.x + 32, box.bottom - 72, 180, 48)
+        r_set = pygame.Rect(box.right - 212, box.bottom - 72, 180, 48)
+        self._text_button(canvas, fonts, pal, state, r_retry, "Retry camera", primary=True, radius=12, font=fonts.body_bold)
+        self._text_button(canvas, fonts, pal, state, r_set, "Settings", icon="settings", radius=12, font=fonts.body_bold)
         hits.append(HitBox(r_retry, "retry_camera"))
         hits.append(HitBox(r_set, "open_settings"))
         return hits

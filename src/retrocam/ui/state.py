@@ -46,13 +46,13 @@ METERING_LABELS: dict[int, str] = {
 }
 
 PRESET_GROUPS: tuple[tuple[str, str], ...] = (
-    ("FAV", "FAV"),
-    ("ALL", "ALL"),
-    ("A", "A·INST"),
-    ("B", "B·B&W"),
-    ("C", "C·FADE"),
-    ("D", "D·FILM"),
-    ("E", "E·DIGI"),
+    ("FAV", "Favourites"),
+    ("ALL", "All"),
+    ("A", "Instant"),
+    ("B", "B&W"),
+    ("C", "Faded"),
+    ("D", "Film"),
+    ("E", "Digital"),
 )
 
 IMAGE_SIZES: tuple[str, ...] = ("5mp", "2mp", "vga")

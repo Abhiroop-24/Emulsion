@@ -328,10 +328,31 @@ def render_preset_thumbnail(
     thumb_size: tuple[int, int] = (92, 69),
     *,
     luts_dir: Path | None = None,
+    fill: bool = False,
+    frames: bool = True,
+    pad_rgb: tuple[int, int, int] = (26, 26, 28),
 ) -> Image.Image:
-    """Render a crisp visual thumbnail for the Preset Carousel from reference preview photo."""
+    """Render a visual thumbnail for the preset picker from the reference photo.
+
+    ``fill=True`` centre-crops the reference to the thumbnail's aspect ratio first, so
+    the result covers the whole box (no letterbox bars); ``frames=False`` shows only the
+    colour/grain look without the instant/film border.
+    """
     work = ref_img.copy()
-    work.thumbnail((140, 105), Image.Resampling.BILINEAR)
+    if fill:
+        tw, th = thumb_size
+        sw, sh = work.size
+        target = tw / float(th)
+        if sw / float(sh) > target:
+            cw = int(round(sh * target))
+            work = work.crop(((sw - cw) // 2, 0, (sw - cw) // 2 + cw, sh))
+        else:
+            ch = int(round(sw / target))
+            work = work.crop((0, (sh - ch) // 2, sw, (sh - ch) // 2 + ch))
+        # Render at 2.5x then downsample so grain/dust read at a realistic scale
+        work = work.resize((int(tw * 2.5), int(th * 2.5)), Image.Resampling.BILINEAR)
+    else:
+        work.thumbnail((140, 105), Image.Resampling.BILINEAR)
     out = apply_preset_pipeline(
         work,
         preset,
@@ -339,12 +360,14 @@ def render_preset_thumbnail(
         captured_dt=datetime(2026, 12, 15, 16, 0, 0),
         date_stamp=False,
         seed=42,
-        frames_enabled=True,
+        frames_enabled=frames,
         artifacts_enabled=True,
         luts_dir=luts_dir,
     )
+    if fill and out.size != thumb_size and not frames:
+        return out.convert("RGB").resize(thumb_size, Image.Resampling.LANCZOS)
     out.thumbnail(thumb_size, Image.Resampling.BILINEAR)
-    # Pad/letterbox cleanly to exact thumbnail box on subtle neutral card backing
-    canvas = Image.new("RGB", thumb_size, (26, 26, 28))
+    # Pad/letterbox cleanly to exact thumbnail box on a neutral backing
+    canvas = Image.new("RGB", thumb_size, pad_rgb)
     canvas.paste(out, ((thumb_size[0] - out.size[0]) // 2, (thumb_size[1] - out.size[1]) // 2))
     return canvas
