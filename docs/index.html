@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RetroCam — Emulsion Digital Camera</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0a0a0c; color: #f4f4f6; max-width: 680px; margin: 48px auto; padding: 0 20px; line-height: 1.6; }
+    h1, h2 { font-weight: 600; letter-spacing: -0.02em; }
+    .card { background: #141418; border: 1px solid #2b2b32; border-radius: 12px; padding: 20px; margin: 20px 0; }
+    a { color: #ffffff; }
+    muted, .muted { color: #a0a0aa; font-size: 0.92rem; }
+  </style>
+</head>
+<body>
+  <h1>RetroCam (Emulsion)</h1>
+  <p class="muted">A dedicated Raspberry Pi digital camera with film-inspired presets and personal Google Drive backup.</p>
+
+  <div class="card">
+    <h2>About</h2>
+    <p>RetroCam runs locally on a Raspberry Pi 3B+ with an OV5647 sensor, saving photos to local storage and optionally backing them up to the device owner's personal Google Drive via <code>rclone</code>.</p>
+  </div>
+
+  <div class="card" id="privacy">
+    <h2>Privacy Policy</h2>
+    <p>RetroCam is a private personal-use camera appliance. Photos and metadata stay on the owner's device and are uploaded solely to the owner's own Google Drive account when explicitly authorized by the owner via OAuth. No third-party servers, analytics, or external data sharing are used.</p>
+  </div>
+</body>
+</html>
