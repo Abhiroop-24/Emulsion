@@ -13,7 +13,7 @@
 
 ## 2. Calibration Workflow
 
-1. **Default Profile (`config/calibration.yaml`)**: Applies mild, bounded radial flat-field compensation (`max_gain: 1.45`, `strength: 0.70`) and sparse isolated hot-pixel suppression (`threshold_ratio: 4.0`) in memory-safe 162-row strips (`apply_flatfield`).
+1. **Default Profile (`config/calibration.yaml`)**: Applies mild, bounded radial flat-field compensation (`max_gain: 1.45`, `strength: 0.70`) and sparse isolated hot-pixel suppression (`threshold_ratio: 4.0`) in memory-safe 81-row strips (`apply_flatfield`).
 2. **Custom Flat-Field Capture**: Point the camera at a uniformly lit matte white card/diffuser filling the frame, run:
    ```bash
    python3 -m retrocam.calibration.tools --capture-flatfield
