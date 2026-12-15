@@ -173,9 +173,9 @@ class ProcessingWorker:
             atomic_move_file(job.dng_temp_path, job.paths.dng_path)
             saved_dng_path = str(job.paths.dng_path)
 
-        # 2. Target image size resize if user picked 2MP or VGA
+        # 2. Target image size downscale if user picked 2MP or VGA (never upscale smaller test frames)
         target_w, target_h = _TARGET_SIZES.get(job.image_size, (arr.shape[1], arr.shape[0]))
-        if (arr.shape[1], arr.shape[0]) != (target_w, target_h):
+        if arr.shape[1] > target_w or arr.shape[0] > target_h:
             arr = np.asarray(
                 Image.fromarray(arr).resize((target_w, target_h), Image.Resampling.LANCZOS),
                 dtype=np.uint8,
@@ -202,13 +202,23 @@ class ProcessingWorker:
         # 5. Mild sharpening is applied in VideoCore IV ISP hardware via Sharpness control (0ms CPU).
         # 6. Look / effects / Polaroid frame / date stamp
         if self._look_hook is not None:
-            img = self._look_hook(
-                img,
-                job.look_id,
-                job.look_strength,
-                job.captured_dt,
-                job.date_stamp,
-            )
+            try:
+                img = self._look_hook(
+                    img,
+                    job.look_id,
+                    job.look_strength,
+                    job.captured_dt,
+                    job.date_stamp,
+                    polaroid_frame=bool(job.postprocess_hints.get("polaroid_frame", True)),
+                )
+            except TypeError:
+                img = self._look_hook(
+                    img,
+                    job.look_id,
+                    job.look_strength,
+                    job.captured_dt,
+                    job.date_stamp,
+                )
 
         # 7. EXIF + in-memory JPEG encode + atomic write (avoids extra disk read for sha256)
         exp_us = int(job.metadata.get("ExposureTime", 0))

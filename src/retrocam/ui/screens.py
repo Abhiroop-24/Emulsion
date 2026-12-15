@@ -432,6 +432,7 @@ class UiRenderer:
             return [
                 ("look", "Film / Look", LOOK_LABELS.get(state.look_id, state.look_id.upper())),
                 ("look_strength", "Look Strength", f"{int(round(state.look_strength * 100))}%"),
+                ("polaroid_frame", "Polaroid Frame", "ON" if state.polaroid_frame else "OFF"),
                 ("live_preview", "Live Preview", "ON" if state.live_look_preview else "OFF"),
                 ("date_stamp", "Date Stamp", "ON" if state.date_stamp else "OFF"),
                 ("save_orig", "Keep Original", "ON" if state.save_original else "OFF"),
@@ -596,7 +597,8 @@ class UiRenderer:
                 canvas.blit(ts, ts.get_rect(center=(card.centerx, card.y + 76)))
             sub_col = BLACK if is_sel else TEXT_SEC
             canvas.blit(fonts.badge.render(rec.filename[-15:-4], True, fg), (card.x + 8, card.bottom - 42))
-            badge = f"{rec.look_id.upper()[:7]} • {rec.sync_status.upper()[:4]}"
+            look_lbl = LOOK_LABELS.get(rec.look_id, rec.look_id.upper())
+            badge = f"{look_lbl[:8]} • {rec.sync_status.upper()[:5]}"
             canvas.blit(fonts.readout_sm.render(badge, True, sub_col), (card.x + 8, card.bottom - 22))
             hits.append(HitBox(card, "gallery_open_idx", abs_idx))
         return hits

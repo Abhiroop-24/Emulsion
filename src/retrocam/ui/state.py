@@ -72,6 +72,7 @@ class UiState:
     # Capture options & looks
     look_id: str = "none"
     look_strength: float = 1.0
+    polaroid_frame: bool = True
     live_look_preview: bool = True
     date_stamp: bool = False
     image_size: str = "5mp"

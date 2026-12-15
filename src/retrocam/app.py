@@ -448,6 +448,8 @@ class RetroCamApp:
             self._cycle_look(step)
         elif key == "look_strength":
             self._cycle_quick_tile(2, step)
+        elif key == "polaroid_frame":
+            self.state.polaroid_frame = not self.state.polaroid_frame
         elif key == "live_preview":
             self.state.live_look_preview = not self.state.live_look_preview
         elif key == "date_stamp":
@@ -598,6 +600,7 @@ class RetroCamApp:
                     jpeg_quality=self.cfg.camera.still.jpeg_quality,
                     enqueue_upload=self.state.sync_enabled,
                     dng_temp_path=still.dng_temp_path,
+                    postprocess_hints={"polaroid_frame": self.state.polaroid_frame},
                 )
                 if not self.worker.submit(job):
                     self.state.set_toast("Save queue busy, skipped frame")

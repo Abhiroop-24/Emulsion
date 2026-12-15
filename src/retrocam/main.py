@@ -32,6 +32,13 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
     disp = HeadlessDisplayBackend(logical_size=(640, 480))
     inp = FakeInputSource()
     worker = ProcessingWorker(cfg, db)
+    preview_fn = None
+    try:
+        from retrocam.looks import apply_look_pipeline, apply_preview_look
+        worker.set_look_hook(apply_look_pipeline)
+        preview_fn = apply_preview_look
+    except ImportError:
+        pass
     app = RetroCamApp(
         cfg=cfg,
         camera=cam,
@@ -40,6 +47,7 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
         db=db,
         storage_mgr=mgr,
         worker=worker,
+        preview_look_fn=preview_fn,
         shutdown_dry_run=True,
     )
     cam.start()
@@ -73,7 +81,7 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
                     enqueue_upload=False,
                 )
             )
-        worker.wait_idle(timeout=5.0)
+        worker.wait_idle(timeout=15.0)
         canvas = disp.create_canvas()
 
         # 1. Live View
