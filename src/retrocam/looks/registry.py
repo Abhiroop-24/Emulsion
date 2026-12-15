@@ -131,6 +131,60 @@ def apply_preset_pipeline(
     return work
 
 
+_PREVIEW_POINT_CACHE: dict[tuple[str, int], list[int] | tuple[float, ...]] = {}
+
+
+def _build_preview_lut768(
+    preset: PresetDefinition,
+    strength: float,
+    luts_dir: Path,
+) -> list[int]:
+    """Extract fast 1D per-channel curve from 3D LUT + tone/color for full 640x480 live preview."""
+    s = max(0.0, min(1.0, float(strength)))
+    lut_arr: np.ndarray | None = None
+    lut_s = s
+    if preset.lut is not None:
+        lp = luts_dir / preset.lut.file
+        if lp.exists():
+            lut_arr = load_cube_lut(lp).table_np  # [b, g, r, 3]
+            lut_s = preset.lut.strength * s
+
+    # Sample neutral ramp + subtle per-channel response from 3D LUT if present
+    sz = lut_arr.shape[0] if lut_arr is not None else 0
+    fade = preset.tone.fade * s
+    contrast = preset.tone.contrast * s
+    temp = preset.color.temperature * s
+    sh_t = preset.color.shadow_tint
+    hi_t = preset.color.highlight_tint
+    floor = fade * 255.0
+
+    tbl: list[int] = []
+    for ch in range(3):
+        ch_temp = 1.0 + 0.35 * temp if ch == 0 else (1.0 - 0.35 * temp if ch == 2 else 1.0)
+        sh_off = sh_t[ch] * s
+        hi_off = hi_t[ch] * s
+        for i in range(256):
+            x = i / 255.0
+            if lut_arr is not None:
+                # Blend neutral diagonal response (70%) + channel-biased LUT slice (30%)
+                pos = x * (sz - 1)
+                i0 = min(sz - 2, max(0, int(pos)))
+                f = pos - i0
+                diag = float(lut_arr[i0, i0, i0, ch] * (1.0 - f) + lut_arr[i0 + 1, i0 + 1, i0 + 1, ch] * f)
+                v_x = x * (1.0 - lut_s) + diag * lut_s
+            else:
+                v_x = x
+
+            if abs(contrast) > 1e-4:
+                import math
+                v_x = v_x - contrast * 0.22 * math.sin(2.0 * math.pi * v_x)
+
+            v = floor + max(0.0, min(1.0, v_x)) * (255.0 - floor)
+            v = v * ch_temp + sh_off * ((1.0 - x) ** 1.8) + hi_off * (x ** 1.8)
+            tbl.append(max(0, min(255, int(round(v)))))
+    return tbl
+
+
 def apply_preview_preset(
     frame_rgb: np.ndarray,
     preset: PresetDefinition,
@@ -138,22 +192,53 @@ def apply_preview_preset(
     *,
     luts_dir: Path | None = None,
 ) -> np.ndarray:
-    """Live-view LUT-only approximation on 1/3 stride sub-frame (~6ms on Pi 3B+; GPU/SDL scales cleanly)."""
+    """Full-res 640x480 C-accelerated live-view preset preview (zero pixelation, >=24fps)."""
     if preset.id == "none" or strength <= 0.01:
         return frame_rgb
     s = max(0.0, min(1.0, float(strength)))
-    sub = np.ascontiguousarray(frame_rgb[::3, ::3])
-    im = Image.fromarray(sub)
+    sq = int(round(s * 20))
+    if sq <= 0:
+        return frame_rgb
+    eff_s = sq / 20.0
 
-    if preset.lut is not None:
-        lut_path = (luts_dir or _DEFAULT_LUTS_DIR) / preset.lut.file
-        if lut_path.exists():
-            lut: CubeLut = load_cube_lut(lut_path)
-            graded_s = apply_lut_pillow(im, lut, strength=preset.lut.strength * s)
-            return np.asarray(graded_s, dtype=np.uint8)
+    im = Image.fromarray(frame_rgb)
+    lut_dir = luts_dir or _DEFAULT_LUTS_DIR
+    key = (preset.id, sq)
 
-    graded_s = apply_tone_and_color_curve(im, preset, strength=s)
-    return np.asarray(graded_s, dtype=np.uint8)
+    # Procedural saturation/contrast presets (Digicam 2003, Disposable Flash, Y2K Compact)
+    if preset.lut is None and not preset.grain.mono:
+        mat = _PREVIEW_POINT_CACHE.get(key)
+        if not isinstance(mat, tuple):
+            sat = max(0.0, 1.0 + (preset.color.saturation - 1.0) * eff_s)
+            con = max(0.4, 1.0 + preset.tone.contrast * eff_s * 0.85)
+            lift = preset.tone.fade * 255.0 * eff_s
+            temp = preset.color.temperature * eff_s
+            off_r = 128.0 * (1.0 - con) + lift + temp * 18.0
+            off_g = 128.0 * (1.0 - con) + lift
+            off_b = 128.0 * (1.0 - con) + lift - temp * 18.0
+            sr, sg, sb = (1.0 - sat) * 0.299, (1.0 - sat) * 0.587, (1.0 - sat) * 0.114
+            mat = (
+                con * (sr + sat), con * sg, con * sb, off_r,
+                con * sr, con * (sg + sat), con * sb, off_g,
+                con * sr, con * sg, con * (sb + sat), off_b,
+            )
+            if len(_PREVIEW_POINT_CACHE) > 96:
+                _PREVIEW_POINT_CACHE.clear()
+            _PREVIEW_POINT_CACHE[key] = mat
+        return np.asarray(im.convert("RGB", mat), dtype=np.uint8)
+
+    lut768 = _PREVIEW_POINT_CACHE.get(key)
+    if not isinstance(lut768, list):
+        lut768 = _build_preview_lut768(preset, eff_s, lut_dir)
+        if len(_PREVIEW_POINT_CACHE) > 96:
+            _PREVIEW_POINT_CACHE.clear()
+        _PREVIEW_POINT_CACHE[key] = lut768
+
+    if preset.grain.mono:
+        gray = im.convert("L").point(lut768[256:512])
+        return np.asarray(gray.convert("RGB"), dtype=np.uint8)
+
+    return np.asarray(im.point(lut768), dtype=np.uint8)
 
 
 def apply_preview_look(
