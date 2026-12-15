@@ -17,6 +17,10 @@ sudo mkdir -p /etc/systemd/journald.conf.d
 sudo install -m 0644 "${REPO_DIR}/deploy/journald-retrocam.conf" /etc/systemd/journald.conf.d/retrocam.conf
 sudo systemctl restart systemd-journald
 
+echo "=== Stopping PipeWire/WirePlumber from probing the camera on login ==="
+sudo mkdir -p /etc/wireplumber/wireplumber.conf.d
+sudo install -m 0644 "${REPO_DIR}/deploy/wireplumber-no-camera.conf" /etc/wireplumber/wireplumber.conf.d/90-retrocam-no-camera.conf
+
 echo "=== Installing monochrome RetroCam Plymouth boot splash ==="
 if [ -f /etc/plymouth/plymouthd.conf ] && [ ! -f /etc/plymouth/plymouthd.conf.retrocam.bak ]; then
   sudo cp /etc/plymouth/plymouthd.conf /etc/plymouth/plymouthd.conf.retrocam.bak

@@ -7,6 +7,7 @@ sudo rm -f /etc/systemd/system/retrocam.service
 sudo rm -f /etc/systemd/system/lightdm.service.d/nocam.conf
 sudo rmdir /etc/systemd/system/lightdm.service.d 2>/dev/null || true
 sudo rm -f /etc/systemd/journald.conf.d/retrocam.conf
+sudo rm -f /etc/wireplumber/wireplumber.conf.d/90-retrocam-no-camera.conf
 
 if [ -f /etc/plymouth/plymouthd.conf.retrocam.bak ]; then
   sudo mv /etc/plymouth/plymouthd.conf.retrocam.bak /etc/plymouth/plymouthd.conf
