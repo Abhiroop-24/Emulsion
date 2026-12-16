@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import logging
+import os
 from pathlib import Path
 import random
 import threading
@@ -42,6 +43,14 @@ from retrocam.ui import (
 log = logging.getLogger("retrocam.app")
 
 PreviewLookFn = Callable[[np.ndarray, str, float], np.ndarray]
+
+
+def _seconds_since_boot() -> float:
+    """Seconds since the kernel started (CLOCK_BOOTTIME on Linux)."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return float("nan")
 
 
 class RetroCamApp:
@@ -109,6 +118,9 @@ class RetroCamApp:
         self._capture_lock = threading.Lock()
         self._last_hist: np.ndarray | None = None
         self._last_frame_id = -1
+        self._live_view_logged = False
+        self._shutter_requested = False
+        self._app_start_mono = time.monotonic()
         self._scene_keys = tuple(cfg.scenes.keys())
         self._preset_keys = cfg.presets.ordered_ids
         self._wb_keys = tuple(cfg.camera.wb_presets.keys())
@@ -678,6 +690,7 @@ class RetroCamApp:
         count = max(1, min(5, self.state.burst_count))
         for i in range(count):
             self.state.burst_remaining = count - i
+            shutter_mono = time.monotonic()
             try:
                 clock_ok = self.monitor.get_stats().clock_synced if self.monitor else True
                 now_dt = datetime.now()
@@ -733,6 +746,7 @@ class RetroCamApp:
                     artifacts_enabled=self.state.artifacts_enabled,
                     dng_temp_path=still.dng_temp_path,
                     postprocess_hints={"polaroid_frame": self.state.frames_enabled},
+                    shutter_mono=shutter_mono,
                 )
                 if not self.worker.submit(job):
                     self.state.set_toast("Save queue busy, skipped frame")
@@ -786,6 +800,9 @@ class RetroCamApp:
         now = time.monotonic()
         for ev in self.input_source.poll():
             self.handle_event(ev)
+        if self._shutter_requested:
+            self._shutter_requested = False
+            self._dispatch_action("shutter", None)
 
         if self.state.countdown_active:
             rem = self.state.countdown_end_mono - now
@@ -856,6 +873,12 @@ class RetroCamApp:
             now_mono=now,
         )
         self.display.present(canvas)
+        if not self._live_view_logged and live_frame is not None:
+            self._live_view_logged = True
+            log.info(
+                "Live view up: %.1f s after kernel start, %.1f s after app start",
+                _seconds_since_boot(), now - self._app_start_mono,
+            )
 
     def run(self, max_seconds: float | None = None) -> None:
         self._running = True
@@ -881,6 +904,8 @@ class RetroCamApp:
         clock = pygame.time.Clock()
         t0 = time.monotonic()
         last_wdog = t0
+        last_stats = t0
+        frames = 0
         sd_notify("READY=1\nSTATUS=RetroCam live")
         try:
             while self._running:
@@ -896,9 +921,26 @@ class RetroCamApp:
                     log.exception("UI loop error recovered: %s", exc)
                     self.state.set_toast(f"Recovered error: {exc}")
                 clock.tick(self.cfg.app.target_fps)
+                frames += 1
+                if now_m - last_stats >= 60.0:
+                    self._log_live_stats(frames / max(1e-6, now_m - last_stats))
+                    last_stats, frames = now_m, 0
         finally:
             sd_notify("STOPPING=1")
             self.stop()
+
+    def _log_live_stats(self, ui_fps: float) -> None:
+        """Once a minute: camera and UI frame rates, CPU temperature and load."""
+        stats = self.monitor.get_stats() if self.monitor else None
+        temp = stats.cpu_temp_c if stats and stats.cpu_temp_c is not None else float("nan")
+        try:
+            load1 = os.getloadavg()[0]
+        except (AttributeError, OSError):
+            load1 = float("nan")
+        log.info(
+            "Live stats: camera %.1f fps, UI %.1f fps, CPU %.1f C, load %.2f, screen %s",
+            self.camera.status.measured_fps, ui_fps, temp, load1, self.state.screen.name,
+        )
 
     def wait_capture_idle(self, timeout: float = 10.0) -> bool:
         """Wait for any in-flight capture thread AND background processing worker."""
@@ -906,6 +948,10 @@ class RetroCamApp:
         if t is not None and t.is_alive():
             t.join(timeout=timeout)
         return self.worker.wait_idle(timeout=timeout)
+
+    def request_shutter(self) -> None:
+        """Press the shutter from outside the UI (SIGUSR1; safe from a signal handler)."""
+        self._shutter_requested = True
 
     def request_stop(self) -> None:
         """Ask the main loop to exit (safe from a signal handler)."""

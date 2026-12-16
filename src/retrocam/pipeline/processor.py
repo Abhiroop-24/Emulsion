@@ -79,6 +79,7 @@ class CaptureJob:
     artifacts_enabled: bool = True
     dng_temp_path: Path | None = None
     postprocess_hints: dict[str, Any] = field(default_factory=dict)
+    shutter_mono: float | None = None  # time.monotonic() when the shutter was pressed
 
 
 def build_exif_bytes(
@@ -129,6 +130,7 @@ class _RenderTask:
     exif_bytes: bytes
     enqueue_upload: bool
     t_start: float
+    shutter_mono: float | None = None
 
 
 def _encode_jpeg(img: Image.Image, quality: int, exif_bytes: bytes) -> bytes:
@@ -355,6 +357,7 @@ class ProcessingWorker:
         )
         jpg_bytes = _encode_jpeg(img, job.jpeg_quality, exif_bytes)
         atomic_write_bytes(job.paths.jpeg_path, jpg_bytes)
+        shutter_to_saved = time.monotonic() - job.shutter_mono if job.shutter_mono is not None else None
         # Cleaned original (no Look) next to the final image: same bytes, no second encode
         if job.save_original and job.look_id != "none":
             atomic_write_bytes(job.paths.orig_path, jpg_bytes)
@@ -425,6 +428,8 @@ class ProcessingWorker:
             "state": "pending" if needs_look else "done",
             "quick_sec": round(quick_sec, 3),
             "render_sec": None,
+            "shutter_to_saved_sec": _round_or_none(shutter_to_saved, 3),
+            "shutter_to_final_sec": None if needs_look else _round_or_none(shutter_to_saved, 3),
         }
         write_sidecar(job.paths.sidecar_path, sidecar)
 
@@ -465,8 +470,9 @@ class ProcessingWorker:
         del arr
         self.total_saved += 1
         log.info(
-            "Saved %s (%dx%d, %.1f KB) in %.3fs%s",
+            "Saved %s (%dx%d, %.1f KB) in %.3fs, %s after the shutter%s",
             job.paths.jpeg_path.name, final_w, final_h, size_bytes / 1024.0, quick_sec,
+            f"{shutter_to_saved:.2f}s" if shutter_to_saved is not None else "?",
             "; Look rendering in background" if needs_look else "",
         )
         if needs_look:
@@ -489,6 +495,7 @@ class ProcessingWorker:
                     exif_bytes=exif_bytes,
                     enqueue_upload=job.enqueue_upload,
                     t_start=t0,
+                    shutter_mono=job.shutter_mono,
                 )
             )
         else:
@@ -536,12 +543,13 @@ class ProcessingWorker:
         size_bytes = len(jpg_bytes)
         w, h = img.size
         render_sec = time.perf_counter() - t_r
+        to_final = time.monotonic() - task.shutter_mono if task.shutter_mono is not None else None
 
         self._update_sidecar_after_render(
             task.sidecar_path,
             {"width": w, "height": h, "size_bytes": size_bytes, "sha256": sha256},
             jpeg_quality,
-            {"state": "done", "render_sec": round(render_sec, 3)},
+            {"state": "done", "render_sec": round(render_sec, 3), "shutter_to_final_sec": _round_or_none(to_final, 3)},
         )
         self._db.finish_render(
             task.photo_id, width=w, height=h, size_bytes=size_bytes, sha256=sha256,
@@ -550,7 +558,10 @@ class ProcessingWorker:
         self.last_thumb_path = task.thumb_path
         self.last_render_sec = render_sec
         self.last_process_sec = time.perf_counter() - task.t_start
-        log.info("Rendered %s look %s in %.2fs", task.jpeg_path.name, task.look_id, render_sec)
+        log.info(
+            "Rendered %s look %s in %.2fs, final %s after the shutter", task.jpeg_path.name, task.look_id,
+            render_sec, f"{to_final:.2f}s" if to_final is not None else "?",
+        )
         del img, jpg_bytes
         _release_memory()
 

@@ -6,7 +6,17 @@ import argparse
 from datetime import datetime
 import logging
 from pathlib import Path
+import signal
 import sys
+
+if __name__ == "__main__":
+    # Boot speed: pygame looks up its default font through pkg_resources, which takes
+    # ~2 s to import from a cold SD card. Without it pygame uses its own loader.
+    import os as _os
+
+    _os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+    sys.modules.setdefault("pkg_resources", None)  # type: ignore[arg-type]
+
 import pygame
 
 from retrocam.app import RetroCamApp
@@ -247,6 +257,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     # SIGTERM (systemctl stop) now ends the loop cleanly instead of killing Python mid-write
     install_flash_safety(flash.off, request_stop=app.request_stop)
+    # Remote shutter for tests and soak runs: pkill -USR1 -f '^/usr/bin/python3 -m retrocam.main'
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, lambda _s, _f: app.request_shutter())
     log.info("Starting RetroCam v%s flash=%s", cfg.app.version, flash.driver.name)
     app.run(max_seconds=args.duration)
     return 0
