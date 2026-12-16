@@ -120,7 +120,7 @@ def validate_local_upload_candidate(job: QueueJob) -> tuple[bool, str | None, st
 
 
 BACKOFF_SCHEDULE = (5.0, 15.0, 45.0, 120.0, 300.0, 600.0, 900.0)
-OFFLINE_RECHECK_SEC = 30.0
+OFFLINE_RECHECK_SEC = 10.0  # cheap probe; resume within ~10 s of Wi-Fi coming back
 
 
 def compute_backoff_sec(attempts: int, jitter: float = 0.0) -> float:
@@ -139,6 +139,19 @@ def internet_reachable(host: str = "www.googleapis.com", port: int = 443, timeou
             return True
     except OSError:
         return False
+
+
+def offline_reason() -> str:
+    """Why the probe failed, for the log: no network at all, or a network without internet."""
+    try:
+        with open("/proc/net/route", encoding="ascii") as f:
+            for line in f.readlines()[1:]:
+                parts = line.split()
+                if len(parts) > 2 and parts[1] == "00000000":
+                    return f"no internet on {parts[0]}"
+    except OSError:
+        return "no internet"
+    return "no Wi-Fi"
 
 
 class RcloneSyncWorker:
@@ -197,7 +210,8 @@ class RcloneSyncWorker:
         reachable = self._connectivity()
         if not reachable:
             if self.online:
-                log.info("Offline: uploads paused, %d waiting", self._db.count_due_uploads(now_ts=now))
+                log.info("Offline (%s): uploads paused, %d waiting", offline_reason(),
+                         self._db.count_due_uploads(now_ts=now))
             self.online = False
             self.last_error = "Offline"
             self._next_online_check = now + OFFLINE_RECHECK_SEC

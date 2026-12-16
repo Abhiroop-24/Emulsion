@@ -63,3 +63,25 @@ in the repo. To revoke access, remove "rclone" at https://myaccount.google.com/p
 To narrow it to `drive.file`, run `rclone config update gdrive scope drive.file` and then
 `rclone config reconnect gdrive:` (steps 8–10 above). Then check that `rclone lsd gdrive:RetroCam`
 still lists the day folders. If it doesn't, rclone will start a new `RetroCam` folder beside the old one.
+
+## Wi-Fi networks
+
+The camera joins whichever saved network is in range; home is preferred when both are.
+
+| Profile | SSID | Priority |
+|---|---|---|
+| `Airtel_Kotian` | home Wi-Fi | 10 |
+| `Hotspot S25` | `Abhiroop's S25` | 5 |
+| `Hotspot S25 (2 spaces)` | `Abhiroop's  S25` (in case the name has two spaces) | 5 |
+
+Passwords live only in `/etc/NetworkManager/system-connections/` on the Pi (root-only), never in git.
+Add another network with:
+
+```bash
+sudo nmcli con add type wifi ifname wlan0 con-name "Name" ssid "SSID" \
+  wifi-sec.key-mgmt wpa-psk wifi-sec.psk "PASSWORD" connection.autoconnect-priority 5
+```
+
+The Pi 3B+ can't join a WPA3-only hotspot: set the phone's hotspot security to WPA2 or WPA2/WPA3.
+When there is no internet, uploads pause ("Offline ↑N" on the live view) without using up retries,
+and the camera checks again every 10 s; the log says whether it had no Wi-Fi or Wi-Fi without internet.
