@@ -1,0 +1,30 @@
+# Flash: a continuous light (LED or a torch) switched on around the exposure.
+# Wiring and safety: docs/FLASH_WIRING.md. Never wire a light's button pad
+# straight to a GPIO pin; always go through a transistor or optocoupler.
+flash:
+  # none     : no flash fitted (flash controls hidden)
+  # mock     : no hardware, logs what it would do (for testing the UI and timing)
+  # gpio_led : LED driven through a transistor/MOSFET on gpio_led.pin
+  # button   : a torch whose button is "pressed" by an optocoupler on button.pin
+  driver: none
+  default_mode: auto        # off | auto | on | fill
+  max_on_ms: 2000           # hard cap per firing (300..2000)
+  min_gap_ms: 2000          # minimum off time between firings (>= 2000)
+  auto_lux_below: 60        # Auto fires when the scene is darker than this (libcamera lux estimate) ...
+  auto_gain_above: 6.0      # ... or when the live view already needs this much analogue gain
+  ae_settle_max_ms: 1200    # On/Auto: how long to let auto exposure adapt to the light
+
+  gpio_led:
+    pin: 17                 # BCM numbering (physical pin 11)
+    active_high: true
+
+  button:
+    pin: 27                 # BCM numbering (physical pin 13)
+    active_high: true       # true: GPIO high = optocoupler LED on = button pressed
+    press_ms: 80
+    gap_ms: 150
+    on_presses: 1           # presses from off to the brightness you want
+    off_action: press       # press: off_presses more presses | hold: one long press of off_hold_ms
+    off_presses: 1
+    off_hold_ms: 1500
+    settle_ms: 150          # light's own ramp-up time after the last press

@@ -14,11 +14,13 @@ import pygame
 
 from retrocam.camera import (
     CameraBackend,
+    StillCaptureResult,
     analogue_gain_to_iso,
     build_manual_controls,
     build_scene_controls,
 )
 from retrocam.config.schema import RetroCamConfig
+from retrocam.flash import FiringRecord, FlashController
 from retrocam.display import DisplayBackend
 from retrocam.input import InputEvent, InputSource
 from retrocam.pipeline import CaptureJob, ProcessingWorker, compute_luma_histogram, next_zoom
@@ -59,6 +61,7 @@ class RetroCamApp:
         sync_worker: Any | None = None,
         preview_look_fn: PreviewLookFn | None = None,
         shutdown_dry_run: bool = False,
+        flash: FlashController | None = None,
     ) -> None:
         self.cfg = cfg
         self.camera = camera
@@ -71,6 +74,7 @@ class RetroCamApp:
         self.sync_worker = sync_worker
         self.preview_look_fn = preview_look_fn
         self.shutdown_dry_run = shutdown_dry_run
+        self.flash = flash
 
         self.state = UiState(
             theme_mode=cfg.app.theme_mode,
@@ -94,6 +98,7 @@ class RetroCamApp:
             calibration_enabled=cfg.calibration.enabled,
             sync_enabled=cfg.sync.enabled,
             mild_sharpen=cfg.camera.still.mild_sharpen,
+            flash_mode=flash.mode if flash is not None and flash.fitted else "none",
         )
         self.renderer = UiRenderer(cfg)
         self._rng = random.SystemRandom()
@@ -304,6 +309,8 @@ class RetroCamApp:
         elif action == "cycle_timer":
             idx = TIMER_OPTIONS.index(self.state.timer_sec) if self.state.timer_sec in TIMER_OPTIONS else 0
             self.state.timer_sec = TIMER_OPTIONS[(idx + 1) % len(TIMER_OPTIONS)]
+        elif action == "cycle_flash":
+            self._cycle_flash(1)
         elif action == "open_quick":
             self.state.transition(AppScreen.QUICK_MENU)
         elif action == "open_presets":
@@ -380,7 +387,9 @@ class RetroCamApp:
             self.state.menu_row = 0
         elif action == "menu_select":
             self.state.menu_row = int(payload)
-            if self.state.menu_tab == 3 and self.state.menu_row == 4:
+            # "All settings" is the last System row (moves down one when the Flash row is shown)
+            open_idx = 5 if self.state.flash_mode != "none" else 4
+            if self.state.menu_tab == 3 and self.state.menu_row == open_idx:
                 self.state.transition(AppScreen.SETTINGS)
         elif action == "menu_adj":
             row_key, delta, idx = payload
@@ -549,6 +558,8 @@ class RetroCamApp:
             self.state.calibration_enabled = not self.state.calibration_enabled
         elif key == "sync":
             self._toggle_sync()
+        elif key == "flash":
+            self._cycle_flash(step)
         elif key == "open_settings":
             self.state.transition(AppScreen.SETTINGS)
 
@@ -582,6 +593,13 @@ class RetroCamApp:
             self._toggle_sync()
         elif key == "shutdown":
             self.state.confirm_shutdown = True
+
+    def _cycle_flash(self, step: int) -> None:
+        if self.flash is None or not self.flash.fitted:
+            return
+        self.state.flash_mode = self.flash.cycle_mode(step)
+        self.state.flash_status = self.flash.status()
+        self.state.set_toast(f"Flash: {self.state.flash_mode.capitalize()}", 1.2)
 
     def _toggle_sync(self) -> None:
         self.state.sync_enabled = not self.state.sync_enabled
@@ -674,7 +692,7 @@ class RetroCamApp:
                     if self.state.save_dng
                     else None
                 )
-                still = self.camera.capture_still(save_dng=self.state.save_dng, dng_temp_path=dng_tmp)
+                still, flash_rec = self._capture_with_flash(dng_tmp)
                 self.state.shutter_flash_until = time.monotonic() + 0.08
                 seed = self._rng.randint(1, 0x7FFFFFFF)
                 pdef = self.cfg.presets.presets.get(self.state.look_id)
@@ -688,9 +706,12 @@ class RetroCamApp:
                     self.state.recent_instant_rel_paths[paths.rel_path] = (
                         time.monotonic() + self.state.developing_duration_sec
                     )
+                metadata = dict(still.metadata)
+                if flash_rec is not None:
+                    metadata["RetroCamFlash"] = flash_rec.as_dict()
                 job = CaptureJob(
                     image_rgb=still.image_rgb,
-                    metadata=still.metadata,
+                    metadata=metadata,
                     paths=paths,
                     captured_dt=now_dt,
                     clock_unsynced=not clock_ok,
@@ -719,6 +740,46 @@ class RetroCamApp:
                 self.state.set_toast(f"Capture error: {exc}")
                 break
         self.state.burst_remaining = 0
+
+    def _capture_with_flash(self, dng_tmp: Path | None) -> tuple[StillCaptureResult, FiringRecord | None]:
+        """Capture one still, firing the flash around it when the mode asks for it.
+
+        Sequence: light on -> (On/Auto) let auto exposure adapt in live view ->
+        capture -> light off. Fill keeps the exposure metered before the light
+        came on. The controller's watchdog cuts the light at 2 s regardless.
+        """
+        fl = self.flash
+        if fl is None or not fl.fitted:
+            return self.camera.capture_still(save_dng=self.state.save_dng, dng_temp_path=dng_tmp), None
+        latest = self.camera.get_latest_frame()
+        pre_meta = dict(latest.metadata) if latest is not None else None
+        fire, reason = fl.decide(pre_meta)
+        rec = FiringRecord(mode=fl.mode, fired=False, reason=reason)
+        if not fire:
+            still = self.camera.capture_still(save_dng=self.state.save_dng, dng_temp_path=dng_tmp)
+            return still, rec
+
+        def newest_meta() -> tuple[int, dict[str, Any]] | None:
+            pkt = self.camera.get_latest_frame()
+            return (pkt.frame_id, pkt.metadata) if pkt is not None else None
+
+        with fl.lit(rec):
+            exposure_meta = None
+            if fl.mode == "fill":
+                exposure_meta = pre_meta
+            else:
+                # leave ~0.7 s of the 2 s for the still itself; a button-press light has
+                # already used some of it pressing and ramping up
+                budget = min(fl.cfg.ae_settle_max_ms / 1000.0, fl.on_time_left() - 0.7)
+                rec.ae_wait_ms = fl.wait_for_exposure(newest_meta, budget) * 1000.0
+            t_cap = time.monotonic()
+            still = self.camera.capture_still(
+                save_dng=self.state.save_dng, dng_temp_path=dng_tmp, exposure_meta=exposure_meta
+            )
+            rec.extra["capture_ms"] = round((time.monotonic() - t_cap) * 1000.0, 1)
+        if rec.watchdog_tripped:
+            self.state.set_toast("Flash timed out (2 s limit)")
+        return still, rec
 
     def step_once(self, canvas: pygame.Surface) -> None:
         now = time.monotonic()
@@ -760,6 +821,10 @@ class RetroCamApp:
                 live_frame = self.preview_look_fn(live_frame, self.state.look_id, self.state.look_strength)
 
         self.state.processing_pending = self.worker.pending_count
+        if self.flash is not None and self.flash.fitted:
+            self.state.flash_mode = self.flash.mode
+            self.state.flash_status = self.flash.status()
+            self.state.flash_ready_in = self.flash.ready_in()
         self.state.live_fps = self.camera.status.measured_fps
 
         stats = self.monitor.get_stats() if self.monitor else SystemStats(clock_synced=True, disk_free_mb=10240)
@@ -839,10 +904,18 @@ class RetroCamApp:
             t.join(timeout=timeout)
         return self.worker.wait_idle(timeout=timeout)
 
+    def request_stop(self) -> None:
+        """Ask the main loop to exit (safe from a signal handler)."""
+        self._running = False
+
     def stop(self) -> None:
         self._running = False
+        if self.flash is not None:
+            self.flash.off()  # first, before anything that could hang
         if self._capture_thread is not None and self._capture_thread.is_alive():
             self._capture_thread.join(timeout=3.0)
+        if self.flash is not None:
+            self.flash.close()
         if self.sync_worker:
             self.sync_worker.stop()
         if self.monitor:

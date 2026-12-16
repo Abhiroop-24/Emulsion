@@ -139,6 +139,12 @@ class UiState:
     countdown_remaining: int = 0
     burst_remaining: int = 0
     shutter_flash_until: float = 0.0
+
+    # Flash: mode off|auto|on|fill ("none" = no flash fitted, controls hidden);
+    # status none|off|ready|firing|cooling, refreshed every frame by the app
+    flash_mode: str = "none"
+    flash_status: str = "none"
+    flash_ready_in: float = 0.0
     processing_pending: int = 0
     toast_message: str | None = None
     toast_until: float = 0.0

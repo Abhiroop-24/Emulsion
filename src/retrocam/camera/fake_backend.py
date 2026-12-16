@@ -208,7 +208,12 @@ class FakeCameraBackend:
     def set_rotation(self, rotation_deg: int) -> None:
         pass
 
-    def capture_still(self, save_dng: bool = False, dng_temp_path: Path | None = None) -> StillCaptureResult:
+    def capture_still(
+        self,
+        save_dng: bool = False,
+        dng_temp_path: Path | None = None,
+        exposure_meta: dict[str, Any] | None = None,
+    ) -> StillCaptureResult:
         if not self.status.connected:
             raise RuntimeError(self.status.error_message or "Camera unavailable")
         img = self._apply_zoom_preview(self._base_still)

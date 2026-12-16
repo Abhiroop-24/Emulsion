@@ -13,6 +13,7 @@ from retrocam.app import RetroCamApp
 from retrocam.camera import FakeCameraBackend, Picamera2Backend
 from retrocam.config import ConfigValidationError, load_config
 from retrocam.display import HeadlessDisplayBackend, SdlDisplayBackend, SpiFramebufferStub
+from retrocam.flash import FlashController, install_flash_safety, make_driver
 from retrocam.input import FakeInputSource, SdlInputSource
 from retrocam.logging_setup import setup_logging
 from retrocam.pipeline import CaptureJob, ProcessingWorker
@@ -210,6 +211,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         inp = SdlInputSource(logical_size=(cfg.app.logical_width, cfg.app.logical_height))
 
+    # Flash first: whatever state a crash left it in, it is forced off here
+    flash = FlashController(cfg.flash, make_driver(cfg.flash, cfg.app.data_dir))
+
     worker = ProcessingWorker(cfg, db)
     monitor = SystemMonitor(cfg.app.dcim_dir)
 
@@ -239,8 +243,11 @@ def main(argv: list[str] | None = None) -> int:
         monitor=monitor,
         sync_worker=sync_worker,
         preview_look_fn=preview_fn,
+        flash=flash,
     )
-    log.info("Starting RetroCam v%s", cfg.app.version)
+    # SIGTERM (systemctl stop) now ends the loop cleanly instead of killing Python mid-write
+    install_flash_safety(flash.off, request_stop=app.request_stop)
+    log.info("Starting RetroCam v%s flash=%s", cfg.app.version, flash.driver.name)
     app.run(max_seconds=args.duration)
     return 0
 

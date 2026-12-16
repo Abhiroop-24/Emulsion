@@ -304,9 +304,17 @@ class Picamera2Backend:
                 if self._pending_controls:
                     self._picam.set_controls(self._pending_controls)
 
-    def capture_still(self, save_dng: bool = False, dng_temp_path: Path | None = None) -> StillCaptureResult:
-        latest = self.get_latest_frame()
-        preview_meta = dict(latest.metadata) if latest is not None else None
+    def capture_still(
+        self,
+        save_dng: bool = False,
+        dng_temp_path: Path | None = None,
+        exposure_meta: dict[str, Any] | None = None,
+    ) -> StillCaptureResult:
+        if exposure_meta is not None:
+            preview_meta = dict(exposure_meta)
+        else:
+            latest = self.get_latest_frame()
+            preview_meta = dict(latest.metadata) if latest is not None else None
         self._pause_stream.set()
         self._stream_idle.wait(timeout=2.0)
         try:

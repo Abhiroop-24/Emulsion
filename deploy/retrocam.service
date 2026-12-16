@@ -18,6 +18,8 @@ StandardError=journal
 WorkingDirectory=/home/abhiroop/retrocam
 ExecStartPre=+/bin/sh -c 'for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do echo performance > "$g" 2>/dev/null || true; done; command -v plymouth >/dev/null && plymouth --ping && plymouth quit || true'
 ExecStart=/bin/bash /home/abhiroop/retrocam/deploy/launch_retrocam.sh
+# Runs after every stop, crash or kill: forces the flash light off from a fresh process
+ExecStopPost=-/usr/bin/env PYTHONPATH=/home/abhiroop/retrocam/src /usr/bin/python3 -m retrocam.flash off --config /home/abhiroop/retrocam/config
 Restart=always
 RestartSec=2
 RestartPreventExitStatus=0

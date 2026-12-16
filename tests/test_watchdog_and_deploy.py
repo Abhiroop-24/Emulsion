@@ -46,5 +46,6 @@ def test_deploy_unit_files_exist_and_reference_nocam() -> None:
     assert "ConditionPathExists=!/boot/firmware/nocam" in svc
     assert "WatchdogSec=" in svc
     assert "Type=notify" in svc
+    assert "ExecStopPost=" in svc and "retrocam.flash off" in svc
     ldm = (REPO_ROOT / "deploy" / "lightdm-nocam.conf").read_text()
     assert "ConditionPathExists=/boot/firmware/nocam" in ldm

@@ -472,25 +472,39 @@ class UiRenderer:
                    icon="timer", active=state.timer_sec > 0)
         hits.append(HitBox(r_tmr, "cycle_timer"))
 
+        x0 = 366
+        if state.flash_mode != "none":
+            if state.flash_status == "cooling" and state.flash_ready_in > 0.05:
+                fl_txt = f"{int(state.flash_ready_in) + 1}s"
+            else:
+                fl_txt = state.flash_mode.capitalize()
+            r_fl = pygame.Rect(x0, 8, 66, 32)
+            self._chip(canvas, fonts, pal, state, r_fl, fl_txt,
+                       icon="flash_off" if state.flash_mode == "off" else "flash",
+                       active=state.flash_status == "firing")
+            hits.append(HitBox(r_fl, "cycle_flash"))
+            x0 += 70
+
         warn = stats.undervoltage_now or stats.throttled_now or not stats.clock_synced
         right_limit = 516 if warn else 548
-        x0 = 366
         if state.processing_pending > 0:
-            r_p = pygame.Rect(x0, 8, 96, 32)
+            r_p = pygame.Rect(x0, 8, min(96, right_limit - x0), 32)
             self._chip(canvas, fonts, pal, state, r_p, f"Saving {state.processing_pending}", active=True)
         elif state.pack_counter_enabled and preset.pack_counter:
-            r_pk = pygame.Rect(x0, 8, 92, 32)
+            r_pk = pygame.Rect(x0, 8, min(92, right_limit - x0), 32)
             self._chip(canvas, fonts, pal, state, r_pk, f"Pack {state.pack_shots_left}/{state.pack_capacity}", icon="develop")
             hits.append(HitBox(r_pk, "reset_pack"))
         else:
-            disk_txt = "Disk low" if stats.disk_low else f"{stats.disk_free_mb / 1024.0:.1f} GB"
+            gb = stats.disk_free_mb / 1024.0
+            compact = state.flash_mode != "none"  # the flash chip takes some of the bar
+            disk_txt = "Disk low" if stats.disk_low else (f"{gb:.0f} GB" if compact and gb >= 10 else f"{gb:.1f} GB")
             q_pending = sync_summary.get("pending", 0) + sync_summary.get("failed", 0) + sync_summary.get("uploading", 0)
             if state.sync_enabled:
                 sync_txt = f"↑{q_pending}" if q_pending > 0 else "Synced"
             else:
                 sync_txt = "Local"
             parts = [disk_txt, sync_txt]
-            if stats.cpu_temp_c is not None:
+            if stats.cpu_temp_c is not None and not compact:
                 parts.append(f"{int(round(stats.cpu_temp_c))}°")
             info = "  ·  ".join(parts)
             w = min(right_limit - x0, text_width(fonts.caption, info) + 24)
@@ -943,6 +957,7 @@ class UiRenderer:
             ("rotation", "Sensor flip", f"{state.rotation_deg}°"),
             ("calibration", "Flat-field cal.", _on_off(state.calibration_enabled).upper()),
             ("sync", "Cloud sync", _on_off(state.sync_enabled).upper()),
+        ] + ([("flash", "Flash", state.flash_mode.upper())] if state.flash_mode != "none" else []) + [
             ("open_settings", "All settings", "OPEN"),
         ]
 

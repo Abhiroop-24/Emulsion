@@ -70,5 +70,12 @@ class CameraBackend(Protocol):
     def set_rotation(self, rotation_deg: int) -> None:
         ...
 
-    def capture_still(self, save_dng: bool = False, dng_temp_path: Path | None = None) -> StillCaptureResult:
+    def capture_still(
+        self,
+        save_dng: bool = False,
+        dng_temp_path: Path | None = None,
+        exposure_meta: dict[str, Any] | None = None,
+    ) -> StillCaptureResult:
+        """exposure_meta: meter the still from this preview metadata instead of the newest frame
+        (flash Fill mode uses the exposure from before the light came on)."""
         ...

@@ -296,6 +296,7 @@ class ProcessingWorker:
                 "ev_bias": job.metadata.get("RetroCamEvBias", 0.0),
                 "settle_frames": job.metadata.get("RetroCamSettleFrames"),
                 "preview_exposure": job.metadata.get("RetroCamPreviewExposure"),
+                "flash": job.metadata.get("RetroCamFlash"),
             },
             settings_used={
                 "scene_mode": job.scene_mode,

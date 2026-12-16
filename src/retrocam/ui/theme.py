@@ -716,6 +716,16 @@ def _render_icon_surface(name: str, size: int, color: tuple[int, int, int]) -> p
             else:
                 d.rounded_rectangle(box, radius=scale * 2, outline=col, width=max(2, lw - 1))
 
+    elif name in ("flash", "flash_off"):
+        bolt = [
+            (W * 0.58, W * 0.08), (W * 0.24, W * 0.56), (W * 0.47, W * 0.56),
+            (W * 0.40, W * 0.92), (W * 0.76, W * 0.42), (W * 0.53, W * 0.42),
+        ]
+        d.polygon(bolt, fill=col)
+        if name == "flash_off":
+            d.line((W * 0.14, W * 0.14, W * 0.86, W * 0.86), fill=clear, width=lw * 2 + scale * 2)
+            d.line((W * 0.14, W * 0.14, W * 0.86, W * 0.86), fill=col, width=lw)
+
     elif name == "close":
         d.line((W * 0.24, W * 0.24, W * 0.76, W * 0.76), fill=col, width=lw)
         d.line((W * 0.76, W * 0.24, W * 0.24, W * 0.76), fill=col, width=lw)

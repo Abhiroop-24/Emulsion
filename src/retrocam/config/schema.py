@@ -151,6 +151,44 @@ class CalibrationSettings:
     hot_pixel_threshold_ratio: float
 
 
+FLASH_DRIVERS = ("none", "mock", "gpio_led", "button")
+FLASH_MODES = ("off", "auto", "on", "fill")
+
+
+@dataclass(frozen=True)
+class FlashGpioLed:
+    pin: int = 17
+    active_high: bool = True
+
+
+@dataclass(frozen=True)
+class FlashButton:
+    pin: int = 27
+    active_high: bool = True
+    press_ms: int = 80          # how long one "press" closes the light's button
+    gap_ms: int = 150           # pause between presses
+    on_presses: int = 1         # presses from off to the wanted brightness
+    off_action: str = "press"   # "press" (off_presses more presses) or "hold" (one long press)
+    off_presses: int = 1
+    off_hold_ms: int = 1500
+    settle_ms: int = 150        # time for the light to reach full brightness
+
+
+@dataclass(frozen=True)
+class FlashSettings:
+    """Flash (continuous light) settings, config/flash.yaml. See docs/FLASH_WIRING.md."""
+
+    driver: str = "none"
+    default_mode: str = "auto"
+    max_on_ms: int = 2000       # hard limit per firing (watchdog forces off)
+    min_gap_ms: int = 2000      # light stays off at least this long between firings
+    auto_lux_below: float = 60.0
+    auto_gain_above: float = 6.0
+    ae_settle_max_ms: int = 1200
+    gpio_led: FlashGpioLed = field(default_factory=FlashGpioLed)
+    button: FlashButton = field(default_factory=FlashButton)
+
+
 @dataclass(frozen=True)
 class RetroCamConfig:
     app: AppSettings
@@ -160,6 +198,7 @@ class RetroCamConfig:
     scenes: dict[str, SceneDefinition]
     calibration: CalibrationSettings
     presets: PresetsCatalogue
+    flash: FlashSettings = field(default_factory=FlashSettings)
 
 
 def _require_dict(obj: Any, ctx: str) -> dict[str, Any]:
@@ -184,6 +223,52 @@ def _require_float(obj: dict[str, Any], key: str, min_val: float, max_val: float
     if val < min_val or val > max_val:
         raise ConfigValidationError(f"{ctx}.{key}={val} out of range [{min_val}, {max_val}]")
     return val
+
+
+def parse_flash_settings(raw: Any) -> FlashSettings:
+    if raw is None:
+        return FlashSettings()
+    top = _require_dict(raw, "flash.yaml")
+    d = _require_dict(top.get("flash", top), "flash")
+    ctx = "flash"
+    driver = _require_str(d, "driver", ctx, FLASH_DRIVERS) if "driver" in d else "none"
+    mode = _require_str(d, "default_mode", ctx, FLASH_MODES) if "default_mode" in d else "auto"
+    base = FlashSettings()
+
+    def opt_int(src: dict[str, Any], key: str, lo: int, hi: int, default: int, c: str) -> int:
+        return _require_int(src, key, lo, hi, c) if key in src else default
+
+    led_raw = _require_dict(d.get("gpio_led") or {}, "flash.gpio_led")
+    led = FlashGpioLed(
+        pin=opt_int(led_raw, "pin", 2, 27, base.gpio_led.pin, "flash.gpio_led"),
+        active_high=_require_bool(led_raw, "active_high", "flash.gpio_led") if "active_high" in led_raw else True,
+    )
+    b = _require_dict(d.get("button") or {}, "flash.button")
+    bc = "flash.button"
+    db = base.button
+    button = FlashButton(
+        pin=opt_int(b, "pin", 2, 27, db.pin, bc),
+        active_high=_require_bool(b, "active_high", bc) if "active_high" in b else True,
+        press_ms=opt_int(b, "press_ms", 20, 1000, db.press_ms, bc),
+        gap_ms=opt_int(b, "gap_ms", 20, 2000, db.gap_ms, bc),
+        on_presses=opt_int(b, "on_presses", 1, 6, db.on_presses, bc),
+        off_action=_require_str(b, "off_action", bc, ("press", "hold")) if "off_action" in b else db.off_action,
+        off_presses=opt_int(b, "off_presses", 1, 6, db.off_presses, bc),
+        off_hold_ms=opt_int(b, "off_hold_ms", 200, 5000, db.off_hold_ms, bc),
+        settle_ms=opt_int(b, "settle_ms", 0, 1000, db.settle_ms, bc),
+    )
+    return FlashSettings(
+        driver=driver,
+        default_mode=mode,
+        # Never above 2 s on or below 2 s off, whatever the YAML says
+        max_on_ms=opt_int(d, "max_on_ms", 300, 2000, base.max_on_ms, ctx),
+        min_gap_ms=opt_int(d, "min_gap_ms", 2000, 60000, base.min_gap_ms, ctx),
+        auto_lux_below=_require_float(d, "auto_lux_below", 0.0, 5000.0, ctx) if "auto_lux_below" in d else base.auto_lux_below,
+        auto_gain_above=_require_float(d, "auto_gain_above", 1.0, 16.0, ctx) if "auto_gain_above" in d else base.auto_gain_above,
+        ae_settle_max_ms=opt_int(d, "ae_settle_max_ms", 100, 1300, base.ae_settle_max_ms, ctx),
+        gpio_led=led,
+        button=button,
+    )
 
 
 def _parse_clean(raw: Any) -> CleanSettings:
@@ -242,6 +327,7 @@ def validate_config_dicts(
     scenes_raw: dict[str, Any],
     calibration_raw: dict[str, Any],
     presets_raw: dict[str, Any] | None = None,
+    flash_raw: dict[str, Any] | None = None,
 ) -> RetroCamConfig:
     """Validate raw parsed YAML dictionaries into a typed RetroCamConfig."""
     app_sec = _require_dict(app_raw.get("app"), "app")
@@ -434,4 +520,5 @@ def validate_config_dicts(
         scenes=scenes,
         calibration=cal_settings,
         presets=presets_cat,
+        flash=parse_flash_settings(flash_raw),
     )
