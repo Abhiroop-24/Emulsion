@@ -71,8 +71,10 @@ The camera joins whichever saved network is in range; home is preferred when bot
 | Profile | SSID | Priority |
 |---|---|---|
 | `Airtel_Kotian` | home Wi-Fi | 10 |
-| `Hotspot S25` | `Abhiroop's S25` | 5 |
-| `Hotspot S25 (2 spaces)` | `Abhiroop's  S25` (in case the name has two spaces) | 5 |
+| `Hotspot S25` | `Abhiroop's S25` (phone hotspot, WPA2, 2.4 GHz) | 5 |
+
+Tested on 16 Dec 2026: joined the hotspot in 6.8 s, Google reachable 0.8 s later, ping 54 ms,
+a 300 KB upload to Drive took 8.7 s.
 
 Passwords live only in `/etc/NetworkManager/system-connections/` on the Pi (root-only), never in git.
 Add another network with:
