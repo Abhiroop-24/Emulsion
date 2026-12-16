@@ -32,23 +32,25 @@ def sync_from_rtc_if_present() -> bool:
         return False
 
 
-def execute_safe_shutdown(dry_run: bool = False) -> tuple[bool, str]:
-    """Flush filesystems and power off Pi cleanly."""
+def execute_safe_shutdown(dry_run: bool = False, reboot: bool = False) -> tuple[bool, str]:
+    """Flush filesystems, then power off (or restart) the Pi cleanly."""
     try:
         os.sync()
     except Exception:
         pass
+    verb = "reboot" if reboot else "poweroff"
     if dry_run:
-        return True, "Shutdown dry-run OK"
+        return True, f"{'Restart' if reboot else 'Shutdown'} dry-run OK"
+    log.info("Safe %s requested from the UI", verb)
     try:
         res = subprocess.run(
-            ["sudo", "-n", "systemctl", "poweroff"],
+            ["sudo", "-n", "systemctl", verb],
             capture_output=True,
             text=True,
             timeout=5.0,
         )
         if res.returncode == 0:
-            return True, "Shutting down..."
-        return False, res.stderr.strip() or "Poweroff refused"
+            return True, "Restarting..." if reboot else "Shutting down..."
+        return False, res.stderr.strip() or f"{verb} refused"
     except Exception as exc:
         return False, str(exc)

@@ -461,11 +461,14 @@ class RetroCamApp:
             self.state.confirm_shutdown = False
         elif action == "shutdown_confirm":
             self.state.confirm_shutdown = False
-            self.state.set_toast("Flushing & shutting down...", 5.0)
-            self.worker.wait_idle(timeout=5.0)
-            ok, msg = execute_safe_shutdown(dry_run=self.shutdown_dry_run)
+            restart = self.state.power_action == "restart"
+            self.state.set_toast("Saving photos, then restarting…" if restart else "Saving photos, then powering off…", 8.0)
+            self.worker.wait_idle(timeout=8.0)
+            if self.flash is not None:
+                self.flash.off()
+            ok, msg = execute_safe_shutdown(dry_run=self.shutdown_dry_run, reboot=restart)
             if not ok:
-                self.state.set_toast(f"Shutdown failed: {msg}")
+                self.state.set_toast(f"{'Restart' if restart else 'Shutdown'} failed: {msg}")
             elif not self.shutdown_dry_run:
                 self._running = False
         elif action == "open_phone":
@@ -621,6 +624,10 @@ class RetroCamApp:
         elif key == "sync":
             self._toggle_sync()
         elif key == "shutdown":
+            self.state.power_action = "poweroff"
+            self.state.confirm_shutdown = True
+        elif key == "restart":
+            self.state.power_action = "restart"
             self.state.confirm_shutdown = True
         elif key == "phone":
             self._dispatch_action("open_phone", None)

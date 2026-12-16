@@ -730,6 +730,16 @@ def _render_icon_surface(name: str, size: int, color: tuple[int, int, int]) -> p
         d.line((W * 0.24, W * 0.24, W * 0.76, W * 0.76), fill=col, width=lw)
         d.line((W * 0.76, W * 0.24, W * 0.24, W * 0.76), fill=col, width=lw)
 
+    elif name == "restart":
+        r = W * 0.34
+        d.arc((C - r, C - r, C + r, C + r), start=-60, end=250, fill=col, width=lw)
+        # arrowhead at the arc's open end (top right)
+        import math as _m
+        a = _m.radians(-60)
+        ex, ey = C + r * _m.cos(a), C + r * _m.sin(a)
+        h = W * 0.17
+        d.polygon([(ex + h * 0.55, ey - h * 0.65), (ex + h * 0.45, ey + h * 0.55), (ex - h * 0.7, ey - h * 0.05)], fill=col)
+
     elif name == "phone":
         d.rounded_rectangle((W * 0.28, W * 0.08, W * 0.72, W * 0.92), radius=scale * 3, outline=col, width=lw)
         d.line((W * 0.44, W * 0.80, W * 0.56, W * 0.80), fill=col, width=lw)

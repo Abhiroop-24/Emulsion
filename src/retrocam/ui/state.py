@@ -123,6 +123,7 @@ class UiState:
     settings_row: int = 0
     settings_scroll: int = 0
     confirm_shutdown: bool = False
+    power_action: str = "poweroff"  # what the confirm dialog will do: "poweroff" | "restart"
 
     # Gallery & instant developing reveal animation state
     gallery_index: int = 0

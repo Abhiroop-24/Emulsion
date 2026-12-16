@@ -77,6 +77,25 @@ def test_ui_state_machine_themes_presets_and_seed(tmp_path: Path) -> None:
 
 def test_headless_screenshots_all_screens(tmp_path: Path) -> None:
     files = render_headless_screenshots(REPO_ROOT / "config", tmp_path / "shots")
-    assert len(files) == 34  # 17 screens x 2 sizes, incl. the phone-gallery QR screens
+    assert len(files) == 38  # 19 screens x 2 sizes, incl. the phone-gallery QR screens and restart dialog
     for f in files:
         assert f.exists() and f.stat().st_size > 1000
+
+
+def test_settings_restart_and_power_off_use_the_right_command(monkeypatch):
+    """Restart and Safe power off each ask first, then run reboot / poweroff."""
+    from retrocam.system import power
+
+    calls = []
+
+    class _Res:
+        returncode = 0
+        stderr = ""
+
+    monkeypatch.setattr(power.subprocess, "run", lambda cmd, **kw: (calls.append(cmd), _Res())[1])
+    monkeypatch.setattr(power.os, "sync", lambda: None, raising=False)
+    assert power.execute_safe_shutdown(reboot=True) == (True, "Restarting...")
+    assert power.execute_safe_shutdown() == (True, "Shutting down...")
+    assert calls == [["sudo", "-n", "systemctl", "reboot"], ["sudo", "-n", "systemctl", "poweroff"]]
+    assert power.execute_safe_shutdown(dry_run=True, reboot=True) == (True, "Restart dry-run OK")
+    assert len(calls) == 2

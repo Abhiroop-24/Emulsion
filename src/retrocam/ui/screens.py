@@ -1294,6 +1294,7 @@ class UiRenderer:
              (f"{state.phone_clients} connected" if state.phone_clients else "Scan QR code") if state.phone_available else "Off",
              True),
             ("storage_info", "Storage", disk_lbl, False),
+            ("restart", "Restart camera", "", True),
             ("shutdown", "Safe power off", "", True),
             ("about", "About", f"RetroCam v{self.cfg.app.version}  ·  Pi 3B+", False),
         ]
@@ -1342,11 +1343,21 @@ class UiRenderer:
                     right -= 22
                 if key == "shutdown":
                     draw_icon(canvas, "power", right - 8, rr.centery, 16, pal.text_sec)
+                elif key == "restart":
+                    draw_icon(canvas, "restart", right - 8, rr.centery, 16, pal.text_sec)
                 if val:
                     blit_text(canvas, fonts.body, str(val), pal.text_sec, midright=(right, rr.centery), max_w=250)
             hits.append(HitBox(rr, "settings_activate", (key, abs_i)))
 
-        if state.confirm_shutdown:
+        if state.confirm_shutdown and state.power_action == "restart":
+            hits = self._dialog(
+                canvas, fonts, pal, state,
+                icon="restart", title="Restart RetroCam?",
+                body="Photos are saved first. Back in about 40 s.",
+                cancel=("Cancel", "shutdown_cancel"),
+                confirm=("Restart", "shutdown_confirm"),
+            )
+        elif state.confirm_shutdown:
             hits = self._dialog(
                 canvas, fonts, pal, state,
                 icon="power", title="Power off RetroCam?",

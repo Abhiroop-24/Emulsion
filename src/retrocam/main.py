@@ -153,6 +153,15 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
         app.state.transition(AppScreen.SETTINGS)
         app.step_once(canvas)
         saved.extend(disp.save_pair(out_dir, "08_settings"))
+        app.state.settings_scroll = 99  # clamps to the end: Restart and Safe power off rows
+        app.step_once(canvas)
+        saved.extend(disp.save_pair(out_dir, "08d_settings_end"))
+        app.state.settings_scroll = 0
+        app.state.power_action = "restart"
+        app.state.confirm_shutdown = True
+        app.step_once(canvas)
+        saved.extend(disp.save_pair(out_dir, "08c_settings_restart"))
+        app.state.confirm_shutdown = False
 
         app.state.theme_mode = "light"
         app.step_once(canvas)
