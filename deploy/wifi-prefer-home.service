@@ -1,0 +1,9 @@
+[Unit]
+Description=RetroCam: switch back to home Wi-Fi when it is in range
+After=NetworkManager.service
+Requires=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/abhiroop/retrocam/deploy/wifi-prefer-home.sh
+TimeoutStartSec=90

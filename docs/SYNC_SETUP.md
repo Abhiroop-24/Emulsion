@@ -76,6 +76,12 @@ The camera joins whichever saved network is in range; home is preferred when bot
 Tested on 16 Dec 2026: joined the hotspot in 6.8 s, Google reachable 0.8 s later, ping 54 ms,
 a 300 KB upload to Drive took 8.7 s.
 
+Both profiles autoconnect with unlimited retries (`connection.autoconnect-retries 0`) and Wi-Fi
+power saving off. NetworkManager never leaves a working network by itself, so
+`wifi-prefer-home.timer` (every 20 s, `deploy/wifi-prefer-home.sh`) switches from the hotspot back
+to home Wi-Fi whenever home is in range with signal 30 % or more; if that fails it waits 5 minutes
+and NetworkManager stays on (or returns to) the hotspot. Its log: `journalctl -t wifi-prefer-home`.
+
 Passwords live only in `/etc/NetworkManager/system-connections/` on the Pi (root-only), never in git.
 Add another network with:
 
