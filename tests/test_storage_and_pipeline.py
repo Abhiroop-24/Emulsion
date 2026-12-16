@@ -138,6 +138,9 @@ def test_processing_worker_saves_exif_sidecar_dng_and_thumb(tmp_path: Path) -> N
 def test_histogram_and_throttle_parser() -> None:
     arr = np.full((240, 320, 3), 128, dtype=np.uint8)
     h = compute_luma_histogram(arr, bins=64)
+    from retrocam.pipeline import compute_rgb_histogram
+    rgb = compute_rgb_histogram(arr, bins=64)
+    assert rgb.shape == (3, 64) and abs(float(rgb.max()) - 1.0) < 1e-6
     assert h.shape == (64,)
     assert float(h.max()) == 1.0
 

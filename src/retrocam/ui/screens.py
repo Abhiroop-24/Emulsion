@@ -479,6 +479,62 @@ class UiRenderer:
             s = render_text(f, lab, fg)
             canvas.blit(s, s.get_rect(midleft=(x, rect.centery)))
 
+    def _draw_rgb_histogram(
+        self, canvas: pygame.Surface, pal: UiPalette, rect: pygame.Rect, histogram: np.ndarray | None
+    ) -> None:
+        """RGB histogram in one box, like a camera's: the three channels are added together, so
+        where they overlap the fill turns cyan / magenta / yellow and grey-white where all three
+        agree. Always on a dark panel (additive colour needs one), in both themes. A channel
+        clipping at either end lights a small tick in its colour at that edge."""
+        draw_rrect(canvas, rect, (8, 8, 8, 215), radius=R_MD, border=(*pal.border_mid, 110))
+        pw, ph = rect.width - 12, rect.height - 12  # plot area
+        px, py = rect.x + 6, rect.y + 6
+        grid = (34, 34, 34)
+        for k in (1, 2, 3):
+            gx = px + round(pw * k / 4)
+            pygame.draw.line(canvas, grid, (gx, py), (gx, py + ph - 1))
+        pygame.draw.line(canvas, (52, 52, 52), (px, py + ph - 1), (px + pw - 1, py + ph - 1))
+        if histogram is None:
+            return
+        # the plot only changes with a new camera frame; reuse it for in-between UI frames
+        if self._hist_surf is not None and getattr(self, "_hist_src", None) is histogram:
+            canvas.blit(self._hist_surf, (px, py), special_flags=pygame.BLEND_RGB_ADD)
+            self._draw_clip_ticks(canvas, rect, py, self._hist_clip)
+            return
+        hist = np.asarray(histogram, dtype=np.float32)
+        if hist.ndim == 1:
+            hist = np.stack([hist, hist, hist])
+        if hist.shape[-1] < 8:
+            return
+        # resample each channel to one column per pixel
+        xs = np.linspace(0, hist.shape[1] - 1, pw)
+        cols = np.stack([np.interp(xs, np.arange(hist.shape[1]), hist[c]) for c in range(3)])
+        # gentle gamma so a small channel next to a tall spike stays readable
+        heights = np.clip(np.power(np.clip(cols, 0, 1), 0.7) * (ph - 1), 0, ph - 1)  # (3, pw)
+        rows = np.arange(ph, dtype=np.float32)[None, None, :]  # 0 = top
+        top = (ph - 1) - heights[:, :, None]  # (3, pw, 1)
+        fill = (rows >= top) & (heights[:, :, None] >= 0.6)  # no line along the floor where a channel is empty
+        edge = fill & (rows < top + 1.5)
+        # 120 for the body, 235 for the outline; surfarray order is x, y, rgb
+        img = np.ascontiguousarray((fill.astype(np.uint8) * 120 + edge.astype(np.uint8) * 115).transpose(1, 2, 0))
+        if self._hist_surf is None or self._hist_surf.get_size() != (pw, ph):
+            self._hist_surf = pygame.Surface((pw, ph))
+        pygame.surfarray.blit_array(self._hist_surf, img)
+        self._hist_src = histogram
+        # clipping: an end bin holding a real share of the frame
+        self._hist_clip = [(bool(hist[c, 0] > 0.25), bool(hist[c, -1] > 0.25)) for c in range(3)]
+        canvas.blit(self._hist_surf, (px, py), special_flags=pygame.BLEND_RGB_ADD)
+        self._draw_clip_ticks(canvas, rect, py, self._hist_clip)
+
+    @staticmethod
+    def _draw_clip_ticks(canvas: pygame.Surface, rect: pygame.Rect, py: int, clip: list[tuple[bool, bool]]) -> None:
+        chan = ((255, 70, 70), (70, 235, 90), (80, 140, 255))
+        for c, (low, high) in enumerate(clip):
+            if high:
+                pygame.draw.line(canvas, chan[c], (rect.right - 3, py + c * 4), (rect.right - 3, py + c * 4 + 2), 2)
+            if low:
+                pygame.draw.line(canvas, chan[c], (rect.x + 2, py + c * 4), (rect.x + 2, py + c * 4 + 2), 2)
+
     def _render_live_hud(
         self,
         canvas: pygame.Surface,
@@ -613,23 +669,7 @@ class UiRenderer:
 
         # Histogram
         h_rect = pygame.Rect(266, 420, 80, 48)
-        draw_rrect(canvas, h_rect, (*pal.surface, 120), radius=R_MD, border=(*pal.border_mid, 90))
-        if histogram is not None and len(histogram) >= 32:
-            if self._hist_surf is None:
-                self._hist_surf = pygame.Surface((h_rect.width, h_rect.height), pygame.SRCALPHA)
-            hs = self._hist_surf
-            hs.fill((0, 0, 0, 0))
-            n = 34
-            step = max(1, len(histogram) // n)
-            bars = histogram[::step][:n]
-            bx0, base = 6, h_rect.height - 7
-            pts: list[tuple[int, int]] = [(bx0, base)]
-            for i, v in enumerate(bars):
-                pts.append((bx0 + i * 2, base - max(1, int(round(float(v) * 32)))))
-            pts.append((bx0 + (len(bars) - 1) * 2, base))
-            pygame.draw.polygon(hs, (*pal.fg, 120), pts)
-            pygame.draw.aalines(hs, (*pal.fg, 235), False, pts[1:-1])
-            canvas.blit(hs, h_rect.topleft)
+        self._draw_rgb_histogram(canvas, pal, h_rect, histogram)
 
         # Quick menu & looks buttons (icon + label)
         for rect, icon, lbl, action in (

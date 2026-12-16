@@ -24,7 +24,7 @@ from retrocam.config.schema import RetroCamConfig
 from retrocam.flash import FiringRecord, FlashController
 from retrocam.display import DisplayBackend
 from retrocam.input import InputEvent, InputSource
-from retrocam.pipeline import CaptureJob, ProcessingWorker, compute_luma_histogram, next_zoom
+from retrocam.pipeline import CaptureJob, ProcessingWorker, compute_rgb_histogram, next_zoom
 from retrocam.storage import StorageDB, StorageManager, allocate_photo_paths
 from retrocam.system import SystemMonitor, SystemStats, execute_safe_shutdown, sd_notify
 from retrocam.ui import (
@@ -851,7 +851,8 @@ class RetroCamApp:
             live_frame = pkt.frame_rgb
             if pkt.frame_id != self._last_frame_id:
                 self._last_frame_id = pkt.frame_id
-                self._last_hist = compute_luma_histogram(live_frame)
+                if pkt.frame_id % 2 == 0 or self._last_hist is None:  # 15 Hz is plenty for a histogram
+                    self._last_hist = compute_rgb_histogram(live_frame)
                 self.state.live_shutter_us = int(pkt.metadata.get("ExposureTime", self.state.shutter_us))
                 self.state.live_iso = analogue_gain_to_iso(
                     float(pkt.metadata.get("AnalogueGain", 1.0)),
