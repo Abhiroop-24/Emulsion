@@ -12,7 +12,7 @@ scenes:
       Contrast: 1.0
       Saturation: 1.0
       Sharpness: 1.0
-      NoiseReductionMode: 2  # Fast
+      NoiseReductionMode: 2  # HighQuality (libcamera: 0 Off, 1 Fast, 2 HighQuality)
       FrameDurationLimits: [21581, 33333]
     postprocess:
       mild_sharpen: true

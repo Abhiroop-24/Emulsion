@@ -18,6 +18,7 @@ class PhotoPaths:
     dng_path: Path
     orig_path: Path
     rel_path: str
+    unfiltered_path: Path | None = None
 
 
 _ALLOC_LOCK = threading.Lock()
@@ -67,4 +68,5 @@ def allocate_photo_paths(
             dng_path=dng_path,
             orig_path=orig_path,
             rel_path=f"{date_folder}/{candidate}.jpg",
+            unfiltered_path=day_dir / f"{candidate}_unfiltered.jpg",
         )

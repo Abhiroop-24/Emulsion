@@ -13,9 +13,28 @@ camera:
     width: 2592
     height: 1944
     pixel_format: "BGR888"
-    buffer_count: 1
+    buffer_count: 2   # 2: hold the best frame while checking the next during exposure settling
     jpeg_quality: 92
     mild_sharpen: true
+    # Cleaning stage, run on every still before the Look (src/retrocam/pipeline/clean.py).
+    # Measured on this OV5647: ISP NoiseReductionMode Fast and HighQuality give the same
+    # result for stills; Off has ~4x the luma noise. ISP sharpening is turned off for the
+    # still frame because sharpening before denoise is what makes noise look crunchy.
+    clean:
+      enabled: true
+      target_megapixels: 2.0      # used by the "2mp" image size
+      chroma_median: 5
+      chroma_blur: 1.5
+      luma_denoise: 0.6
+      luma_denoise_radius: 1.0
+      luma_denoise_threshold: 6
+      sharpen_radius: 1.1
+      sharpen_percent: 70         # off when "Mild sharpen" is off
+      sharpen_threshold: 3
+      ev_bias: -0.3               # still exposed 0.3 EV darker (auto exposure only) ...
+      rolloff_knee: 0.80          # ... and given back with a soft highlight shoulder
+      isp_sharpness: 0.0
+      isp_noise_reduction: 2
   iso_gain_map:
     # OV5647 AnalogueGain hardware bounds: [1.0 .. 63.9375]
     # Standard base ISO 100 maps to 1.0x gain; capped at ISO 3200 (32.0x) for usable image quality

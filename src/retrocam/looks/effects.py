@@ -11,16 +11,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFo
 _KRISTI_FONT = Path("/usr/share/fonts/truetype/kristi/Kristi.ttf")
 _MONO_FONT = Path("/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Bold.ttf")
 
-_GRAIN_TILE: np.ndarray | None = None
 _VIGNETTE_CACHE: dict[tuple[int, int, int], np.ndarray] = {}
-
-
-def _get_grain_tile() -> np.ndarray:
-    global _GRAIN_TILE
-    if _GRAIN_TILE is None:
-        rng = np.random.default_rng(2026)
-        _GRAIN_TILE = rng.normal(0.0, 1.0, (512, 512)).astype(np.float32)
-    return _GRAIN_TILE
 
 
 def apply_fade_blacks(img: Image.Image, lift: float) -> Image.Image:
@@ -84,31 +75,12 @@ def apply_vignette(img: Image.Image, amount: float = 0.32) -> Image.Image:
 
 
 def apply_film_grain(img: Image.Image, sigma: float = 6.0, monochrome: bool = False) -> Image.Image:
-    """Memory-safe tiled grain overlay (<0.18s at 5MP)."""
+    """Non-repeating monochrome grain (legacy helper; see artifacts.apply_seeded_grain)."""
+    from retrocam.looks.artifacts import apply_seeded_grain
+
     if sigma <= 0.0:
         return img
-    tile = (_get_grain_tile() * float(sigma)).astype(np.int16)
-    out = np.array(img, dtype=np.uint8, copy=True)
-    h, w, _ = out.shape
-    # Tile 512x512 noise cleanly over width
-    reps_x = (w + 511) // 512
-    row_tile = np.tile(tile, (1, reps_x))[:, :w]
-    strip = 81
-    for y0 in range(0, h, strip):
-        y1 = min(h, y0 + strip)
-        sh = y1 - y0
-        noise_s = np.tile(row_tile, ((sh + 511) // 512, 1))[:sh]
-        buf = out[y0:y1].astype(np.int16)
-        if monochrome:
-            buf += noise_s[:, :, None]
-        else:
-            # Slightly shifted channels give organic color dye cloud look
-            buf[..., 0] += noise_s
-            buf[..., 1] += np.roll(noise_s, 17, axis=1)
-            buf[..., 2] += np.roll(noise_s, 37, axis=0)
-        np.clip(buf, 0, 255, out=buf)
-        out[y0:y1] = buf.astype(np.uint8)
-    return Image.fromarray(out)
+    return apply_seeded_grain(img, sigma / 28.0, 1.0, True, np.random.default_rng(2026))
 
 
 def apply_digicam_2000s(img: Image.Image, strength: float = 1.0) -> Image.Image:

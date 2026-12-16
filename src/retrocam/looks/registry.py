@@ -94,16 +94,17 @@ def apply_preset_pipeline(
                 halation=preset.halation * s,
             )
             work = apply_seeded_chemistry_and_leak(work, preset, strength=s, rng=rng)
+            if preset.dust_scratches > 0.02:
+                work = apply_dust_and_scratches(work, preset.dust_scratches * s, rng=rng)
+            # Grain goes last so nothing after it smooths, sharpens or recolours it
             if preset.grain.amount > 0.01:
                 work = apply_seeded_grain(
                     work,
                     amount=preset.grain.amount * s,
                     grain_size=preset.grain.size,
-                    mono=preset.grain.mono,
+                    mono=True,
                     rng=rng,
                 )
-            if preset.dust_scratches > 0.02:
-                work = apply_dust_and_scratches(work, preset.dust_scratches * s, rng=rng)
 
     # 5. Procedural frame + caption or 7-segment date stamp
     show_frame = frames_enabled and preset.frame.style != "none" and preset.id != "none"

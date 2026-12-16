@@ -47,7 +47,10 @@ class StorageManager:
         rec: PhotoRecord | None = self.db.delete_photo(photo_id)
         if rec is None:
             return False
-        for path_str in (rec.abs_path, rec.thumb_path, rec.sidecar_path, rec.dng_path, rec.orig_path):
+        unfiltered = None
+        if rec.abs_path and rec.abs_path.endswith(".jpg"):
+            unfiltered = rec.abs_path[: -len(".jpg")] + "_unfiltered.jpg"
+        for path_str in (rec.abs_path, rec.thumb_path, rec.sidecar_path, rec.dng_path, rec.orig_path, unfiltered):
             if not path_str:
                 continue
             p = Path(path_str)

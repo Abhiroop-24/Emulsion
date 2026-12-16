@@ -20,9 +20,9 @@ defaults:
   artifacts_enabled: true
   pack_counter_enabled: true
   live_look_preview: true
-  image_size: "5mp"        # "5mp" | "2mp" | "vga"
+  image_size: "2mp"        # "5mp" | "2mp" | "vga" (2mp: area-downscaled + cleaned, lowest noise)
   save_dng: false
-  save_original: false
+  save_original: true      # also keep IMG_x_unfiltered.jpg (ISP output) and IMG_x_orig.jpg (cleaned, no Look)
   date_stamp: false
   self_timer_sec: 0        # 0 | 2 | 10
   burst_count: 1           # 1..5

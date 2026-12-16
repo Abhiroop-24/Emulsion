@@ -159,7 +159,7 @@ def apply_bloom_and_halation(img: Image.Image, bloom: float = 0.0, halation: flo
     work = img
 
     if bloom > 0.01:
-        thresh = 198
+        thresh = 224  # only real highlights glow; bright walls (~200-220) stay put
         sb = min(1.0, bloom)
         lut = [
             0 if i < thresh else int(((i - thresh) * 255 / max(1, 255 - thresh)) * sb)
@@ -170,7 +170,7 @@ def apply_bloom_and_halation(img: Image.Image, bloom: float = 0.0, halation: flo
         work = ImageChops.screen(work, glow)
 
     if halation > 0.01:
-        thresh_h = 205
+        thresh_h = 228
         sh_amt = min(1.0, halation)
         lut_r = [0 if i < thresh_h else int(((i - thresh_h) * 255 / max(1, 255 - thresh_h)) * sh_amt * 0.95) for i in range(256)]
         lut_g = [0 if i < thresh_h else int(((i - thresh_h) * 255 / max(1, 255 - thresh_h)) * sh_amt * 0.28) for i in range(256)]
@@ -251,9 +251,10 @@ def apply_seeded_chemistry_and_leak(
     if retic_amt > 0.01:
         tex = rng.normal(0.0, retic_amt * 18.0, (mh, mw, 1))
         arr_a = np.clip(np.asarray(add_im, dtype=np.float32) + tex, 0, 255).astype(np.uint8)
-        add_im = Image.fromarray(arr_a)
+        # Soften the low-res noise first: upscaling raw cell noise draws a visible lattice
+        add_im = Image.fromarray(arr_a).filter(ImageFilter.GaussianBlur(radius=1.2))
 
-    full_overlay = add_im.resize((w, h), Image.Resampling.BILINEAR)
+    full_overlay = add_im.resize((w, h), Image.Resampling.BICUBIC)
     return ImageChops.screen(img, full_overlay)
 
 
@@ -264,49 +265,47 @@ def apply_seeded_grain(
     mono: bool,
     rng: np.random.Generator,
 ) -> Image.Image:
-    """Luminance-weighted seeded photographic grain in 81-row int16 strips."""
+    """Seeded monochrome photographic grain, generated fresh for the whole frame.
+
+    The noise field covers every pixel once (no repeating tile, which showed up
+    as a woven cross-hatch), and is added equally to R, G and B so it never
+    adds colour speckle. `mono` is kept for config compatibility; grain is
+    always monochrome. Grain size is in pixels of a 1600 px wide image so a
+    preset looks the same at every output size.
+    """
+    del mono
     if amount <= 0.01:
         return img
+    w, h = img.size
     sigma = float(amount) * 28.0
-    g_sz = max(1.0, min(3.0, float(grain_size)))
-    base_tile = rng.normal(0.0, 1.0, (256, 256)).astype(np.float32)
-    if g_sz > 1.05:
-        sw = max(64, int(round(256 / g_sz)))
-        # Resample normalized noise so clumping mirrors g_sz in pixels
-        t_u8 = np.clip(base_tile * 38.0 + 128.0, 0, 255).astype(np.uint8)
-        t_up = np.asarray(
-            Image.fromarray(t_u8).resize((sw, sw), Image.Resampling.BILINEAR).resize((256, 256), Image.Resampling.BILINEAR),
-            dtype=np.float32,
-        )
-        base_tile = (t_up - 128.0) / 38.0
-        # Re-normalize std after bilinear averaging
-        std = float(np.std(base_tile))
+    size_px = max(1.0, min(3.0, float(grain_size))) * max(0.5, w / 1600.0)
+    gw = max(8, int(round(w / size_px)))
+    gh = max(8, int(round(h / size_px)))
+    field = rng.standard_normal((gh, gw), dtype=np.float32)
+    if (gw, gh) != (w, h):
+        # Bicubic keeps clumps round; bilinear would leave a faint pixel grid
+        field = np.asarray(Image.fromarray(field, mode="F").resize((w, h), Image.Resampling.BICUBIC))
+        std = float(field.std())
         if std > 1e-3:
-            base_tile /= std
+            field = field / std
+    noise_q = (field * (sigma * 16.0)).astype(np.int16)  # Q4 fixed point
+    del field
 
-    tile_q = (base_tile * sigma * 16.0).astype(np.int16)  # Q4 fixed-point
     out = np.array(img, dtype=np.uint8, copy=True)
-    h, w, _ = out.shape
-    reps_x = (w + 255) // 256
-    row_tile = np.tile(tile_q, (1, reps_x))[:, :w]
-
     strip = 81
     for y0 in range(0, h, strip):
         y1 = min(h, y0 + strip)
-        sh = y1 - y0
-        noise_q = np.tile(row_tile, ((sh + 255) // 256, 1))[:sh]
         sub = out[y0:y1].astype(np.int16)
-        # Luminance weight in [6..16] out of 16: stronger midtones, gentle shadow/highlight taper
-        luma = (sub[..., 0] * 77 + sub[..., 1] * 150 + sub[..., 2] * 29) >> 8
+        # Luminance weight /16: full in midtones, a floor of 5 in shadows, and fading to 0
+        # towards white (grain near paper white can only darken, which reads as speckle)
+        # int32: G*150 overflows int16 above G=218, which made grain flicker on bright walls
+        s32 = sub.astype(np.int32)
+        luma = (s32[..., 0] * 77 + s32[..., 1] * 150 + s32[..., 2] * 29) >> 8
         dist = np.abs(luma - 128)
-        luma_w = np.maximum(5, 16 - ((dist * dist) >> 10))
-        scaled_n = (noise_q * luma_w + 128) >> 8
-        if mono:
-            sub += scaled_n[:, :, None]
-        else:
-            sub[..., 0] += scaled_n
-            sub[..., 1] += np.roll(scaled_n, 11, axis=1)
-            sub[..., 2] += np.roll(scaled_n, 23, axis=0)
+        luma_w = 16 - ((dist * dist) >> 10)
+        luma_w = np.where(luma < 128, np.maximum(5, luma_w), np.maximum(0, luma_w))
+        scaled_n = ((noise_q[y0:y1].astype(np.int32) * luma_w + 128) >> 8).astype(np.int16)
+        sub += scaled_n[:, :, None]
         np.clip(sub, 0, 255, out=sub)
         out[y0:y1] = sub.astype(np.uint8)
     return Image.fromarray(out)

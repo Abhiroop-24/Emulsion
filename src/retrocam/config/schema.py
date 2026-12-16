@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +68,29 @@ class StreamConfig:
 
 
 @dataclass(frozen=True)
+class CleanSettings:
+    """Still cleaning stage (see retrocam.pipeline.clean). Every field is optional in YAML."""
+
+    enabled: bool = True
+    target_megapixels: float = 2.0
+    chroma_median: int = 5           # median kernel on half-size Cb/Cr (odd, 0 = off)
+    chroma_blur: float = 1.5         # gaussian radius on half-size Cb/Cr
+    luma_denoise: float = 0.6        # 0..1 blend of the thresholded blur
+    luma_denoise_radius: float = 1.0
+    luma_denoise_threshold: int = 6  # DN; differences above ~2x this are treated as edges
+    sharpen_radius: float = 1.1
+    sharpen_percent: int = 70
+    sharpen_threshold: int = 3
+    ev_bias: float = -0.3            # applied at capture; roll-off gives it back in the midtones
+    rolloff_knee: float = 0.80       # output level where the shoulder starts (0..1)
+    isp_sharpness: float = 0.0       # ISP sharpen for stills (we sharpen ourselves, after denoise)
+    isp_noise_reduction: int = 2     # libcamera NoiseReductionMode for stills (2 = HighQuality)
+
+    def as_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class StillConfig:
     width: int
     height: int
@@ -75,6 +98,7 @@ class StillConfig:
     buffer_count: int
     jpeg_quality: int
     mild_sharpen: bool
+    clean: CleanSettings = field(default_factory=CleanSettings)
 
 
 @dataclass(frozen=True)
@@ -160,6 +184,41 @@ def _require_float(obj: dict[str, Any], key: str, min_val: float, max_val: float
     if val < min_val or val > max_val:
         raise ConfigValidationError(f"{ctx}.{key}={val} out of range [{min_val}, {max_val}]")
     return val
+
+
+def _parse_clean(raw: Any) -> CleanSettings:
+    if raw is None:
+        return CleanSettings()
+    d = _require_dict(raw, "camera.still.clean")
+    base = CleanSettings()
+    ranges: dict[str, tuple[float, float]] = {
+        "target_megapixels": (0.3, 5.1),
+        "chroma_blur": (0.0, 6.0),
+        "luma_denoise": (0.0, 1.0),
+        "luma_denoise_radius": (0.3, 3.0),
+        "sharpen_radius": (0.3, 3.0),
+        "ev_bias": (-1.5, 0.0),
+        "rolloff_knee": (0.5, 1.0),
+        "isp_sharpness": (0.0, 16.0),
+    }
+    int_ranges: dict[str, tuple[int, int]] = {
+        "chroma_median": (0, 9),
+        "luma_denoise_threshold": (1, 40),
+        "sharpen_percent": (0, 300),
+        "sharpen_threshold": (0, 40),
+        "isp_noise_reduction": (0, 4),
+    }
+    kwargs: dict[str, Any] = {}
+    for key in d:
+        if key == "enabled":
+            kwargs[key] = _require_bool(d, key, "camera.still.clean")
+        elif key in ranges:
+            kwargs[key] = _require_float(d, key, *ranges[key], "camera.still.clean")
+        elif key in int_ranges:
+            kwargs[key] = _require_int(d, key, *int_ranges[key], "camera.still.clean")
+        else:
+            raise ConfigValidationError(f"camera.still.clean.{key} is not a known setting")
+    return CleanSettings(**{**asdict(base), **kwargs})
 
 
 def _require_bool(obj: dict[str, Any], key: str, ctx: str) -> bool:
@@ -260,6 +319,7 @@ def validate_config_dicts(
         buffer_count=_require_int(still_sec, "buffer_count", 1, 3, "camera.still"),
         jpeg_quality=_require_int(still_sec, "jpeg_quality", 50, 100, "camera.still"),
         mild_sharpen=_require_bool(still_sec, "mild_sharpen", "camera.still"),
+        clean=_parse_clean(still_sec.get("clean")),
     )
 
     iso_raw = cam_sec.get("iso_gain_map")

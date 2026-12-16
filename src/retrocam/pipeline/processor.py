@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import ctypes
 import gc
@@ -20,6 +20,7 @@ from PIL.TiffImagePlugin import IFDRational
 
 from retrocam.calibration import apply_flatfield
 from retrocam.camera.controls import analogue_gain_to_iso
+from retrocam.pipeline.clean import clean_still, downscale_area
 from retrocam.config.schema import CalibrationSettings, CameraSettings, RetroCamConfig
 from retrocam.storage import (
     PhotoPaths,
@@ -36,10 +37,10 @@ log = logging.getLogger("retrocam.pipeline.processor")
 LookHook = Callable[[Image.Image, str, float, datetime, bool], Image.Image]
 
 
-_TARGET_SIZES: dict[str, tuple[int, int]] = {
-    "5mp": (2592, 1944),
-    "2mp": (1600, 1200),
-    "vga": (640, 480),
+# Output megapixels per image-size setting; "2mp" follows camera.still.clean.target_megapixels
+_TARGET_MP: dict[str, float] = {
+    "5mp": 5.1,
+    "vga": 0.31,
 }
 
 
@@ -91,6 +92,13 @@ def build_exif_bytes(
     if iso > 0:
         exif_ifd[ExifTags.Base.ISOSpeedRatings] = int(iso)
     return exif.tobytes()
+
+
+def _round_or_none(val: Any, nd: int) -> float | None:
+    try:
+        return round(float(val), nd)
+    except (TypeError, ValueError):
+        return None
 
 
 class ProcessingWorker:
@@ -178,36 +186,39 @@ class ProcessingWorker:
             atomic_move_file(job.dng_temp_path, job.paths.dng_path)
             saved_dng_path = str(job.paths.dng_path)
 
-        # 2. Target image size downscale if user picked 2MP or VGA (never upscale smaller test frames)
-        target_w, target_h = _TARGET_SIZES.get(job.image_size, (arr.shape[1], arr.shape[0]))
-        if arr.shape[1] > target_w or arr.shape[0] > target_h:
-            arr = np.asarray(
-                Image.fromarray(arr).resize((target_w, target_h), Image.Resampling.LANCZOS),
-                dtype=np.uint8,
-            )
+        # 2. Unfiltered capture: the ISP output exactly as the camera produced it
+        clean_cfg = self._cfg.camera.still.clean
+        saved_unfiltered: str | None = None
+        if job.save_original and job.paths.unfiltered_path is not None:
+            atomic_save_jpeg(Image.fromarray(arr), job.paths.unfiltered_path, quality=95)
+            saved_unfiltered = str(job.paths.unfiltered_path)
 
-        # 3. Optional unfiltered original before calibration/look
-        saved_orig_path: str | None = None
-        if job.save_original:
-            atomic_save_jpeg(Image.fromarray(arr), job.paths.orig_path, quality=job.jpeg_quality)
-            saved_orig_path = str(job.paths.orig_path)
-
-        # 4. Calibration flat-field (if enabled)
-        if self._cfg.calibration.enabled:
-            arr = apply_flatfield(arr, self._cfg.calibration)
-
-        # Fast subsampled thumbnail seed before releasing numpy buffer
-        step_y = max(1, arr.shape[0] // 240)
-        step_x = max(1, arr.shape[1] // 320)
-        thumb_seed = np.ascontiguousarray(arr[::step_y, ::step_x])
-
-        img = Image.fromarray(arr)
-        # Drop references on CaptureJob so full-res 15MB numpy buffer frees immediately
+        # 3. Area downscale (averages sensor noise), then flat-field on the smaller image
+        target_mp = _TARGET_MP.get(job.image_size, clean_cfg.target_megapixels)
+        img = downscale_area(Image.fromarray(arr), target_mp)
         del arr
         job.image_rgb = np.empty((0,), dtype=np.uint8)
+        if self._cfg.calibration.enabled:
+            img = Image.fromarray(apply_flatfield(np.asarray(img), self._cfg.calibration))
 
-        # 5. Mild sharpening is applied in VideoCore IV ISP hardware via Sharpness control (0ms CPU).
-        # 6. Preset / LUT / seeded artifacts / procedural frame / stamp
+        # 4. Clean: chroma denoise -> light luma denoise -> thresholded luma sharpen -> roll-off
+        t_clean = time.perf_counter()
+        if clean_cfg.enabled:
+            sharpen = clean_cfg.sharpen_percent if job.mild_sharpen else 0
+            run_cfg = replace(clean_cfg, sharpen_percent=sharpen)
+            ev_comp = -float(job.metadata.get("RetroCamEvBias", 0.0))
+            img = clean_still(img, run_cfg, ev_comp=ev_comp)
+        clean_sec = time.perf_counter() - t_clean
+
+        # Cleaned original (no Look) next to the final image
+        saved_orig_path: str | None = None
+        if job.save_original and job.look_id != "none":
+            atomic_save_jpeg(img, job.paths.orig_path, quality=job.jpeg_quality)
+            saved_orig_path = str(job.paths.orig_path)
+
+        thumb_seed = img
+
+        # 5. Preset / LUT / seeded artifacts / procedural frame / stamp
         jpeg_quality = job.jpeg_quality
         preset = self._cfg.presets.presets.get(job.look_id)
         if preset is not None and preset.jpeg_quality_override is not None:
@@ -257,7 +268,7 @@ class ProcessingWorker:
             th = max(80, int(round(160 * img.size[1] / max(1, img.size[0]))))
             thumb = img.resize((tw, th), Image.Resampling.BILINEAR)
         else:
-            thumb = Image.fromarray(thumb_seed)
+            thumb = thumb_seed.copy()
             thumb.thumbnail((160, 120), Image.Resampling.BILINEAR)
         atomic_save_jpeg(thumb, job.paths.thumb_path, quality=84)
 
@@ -276,8 +287,15 @@ class ProcessingWorker:
                 "exposure_us": exp_us,
                 "iso": iso,
                 "analogue_gain": round(gain, 3),
-                "colour_gains": list(job.metadata.get("ColourGains", ())),
+                "digital_gain": _round_or_none(job.metadata.get("DigitalGain"), 4),
+                "colour_gains": [round(float(g), 4) for g in job.metadata.get("ColourGains", ())],
                 "colour_temp_k": job.metadata.get("ColourTemperature"),
+                "lux": _round_or_none(job.metadata.get("Lux"), 1),
+                "sensor_temp_c": _round_or_none(job.metadata.get("SensorTemperature"), 1),
+                "still_controls": job.metadata.get("RetroCamStillControls", {}),
+                "ev_bias": job.metadata.get("RetroCamEvBias", 0.0),
+                "settle_frames": job.metadata.get("RetroCamSettleFrames"),
+                "preview_exposure": job.metadata.get("RetroCamPreviewExposure"),
             },
             settings_used={
                 "scene_mode": job.scene_mode,
@@ -294,11 +312,14 @@ class ProcessingWorker:
                 "zoom": job.zoom,
                 "mild_sharpen": job.mild_sharpen,
                 "calibrated": self._cfg.calibration.enabled,
+                "clean": clean_cfg.as_dict() if clean_cfg.enabled else None,
+                "clean_sec": round(clean_sec, 3),
             },
             files_info={
                 "jpeg": str(job.paths.jpeg_path),
                 "dng": saved_dng_path,
                 "original": saved_orig_path,
+                "unfiltered": saved_unfiltered,
                 "thumbnail": str(job.paths.thumb_path),
                 "width": final_w,
                 "height": final_h,
