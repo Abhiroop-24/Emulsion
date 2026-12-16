@@ -132,6 +132,12 @@ class UiState:
     developing_until_mono: float = 0.0
     developing_duration_sec: float = 6.5
     recent_instant_rel_paths: dict[str, float] = field(default_factory=dict)
+    # Every photo taken this session: rel_path -> capture time, and -> time its Look render
+    # was first seen finished (drives the gallery "developing" fade-in)
+    fresh_photos: dict[str, float] = field(default_factory=dict)
+    fresh_done: dict[str, float] = field(default_factory=dict)
+    developing_count: int = 0
+    sync_offline: bool = False
 
     # Transient capture / overlay / error state
     countdown_active: bool = False

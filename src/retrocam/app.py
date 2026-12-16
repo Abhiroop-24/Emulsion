@@ -702,6 +702,7 @@ class RetroCamApp:
                     else:
                         # Auto-reload cosmetic counter seamlessly (never blocks shooting!)
                         self.state.pack_shots_left = self.state.pack_capacity
+                self.state.fresh_photos[paths.rel_path] = time.monotonic()
                 if pdef is not None and pdef.developing_anim:
                     self.state.recent_instant_rel_paths[paths.rel_path] = (
                         time.monotonic() + self.state.developing_duration_sec
@@ -820,7 +821,9 @@ class RetroCamApp:
             ):
                 live_frame = self.preview_look_fn(live_frame, self.state.look_id, self.state.look_strength)
 
-        self.state.processing_pending = self.worker.pending_count
+        self.state.processing_pending = self.worker.saving_count
+        self.state.developing_count = self.worker.rendering_count
+        self.state.sync_offline = self.sync_worker is not None and not getattr(self.sync_worker, "online", True)
         if self.flash is not None and self.flash.fitted:
             self.state.flash_mode = self.flash.mode
             self.state.flash_status = self.flash.status()

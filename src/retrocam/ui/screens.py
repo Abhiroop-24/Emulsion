@@ -87,6 +87,40 @@ def _on_off(v: bool) -> str:
     return "On" if v else "Off"
 
 
+FRESH_FADE_SEC = 1.6
+FRESH_HOLD_ALPHA = 0.72
+
+
+def develop_veil(rec: PhotoRecord, state: UiState, instant: bool, now_mono: float) -> tuple[float, str | None]:
+    """How much of a fresh photo is still hidden (0..1) and the badge text.
+
+    While the Look renders the photo stays veiled ("Developing"); once the final
+    JPEG lands it fades in. Instant presets keep their slower milky reveal.
+    Photos from before this session are never veiled.
+    """
+    start = state.fresh_photos.get(rec.rel_path)
+    if start is None:
+        return 0.0, None
+    if rec.render_state == "pending":
+        if instant:
+            end = state.recent_instant_rel_paths.get(rec.rel_path, start + state.developing_duration_sec)
+            frac = (end - now_mono) / max(0.5, state.developing_duration_sec)
+            return max(FRESH_HOLD_ALPHA, min(1.0, frac)), "Developing"
+        return FRESH_HOLD_ALPHA, "Developing"
+    done = state.fresh_done.setdefault(rec.rel_path, now_mono)
+    if instant:
+        end = max(state.recent_instant_rel_paths.get(rec.rel_path, 0.0), done + 2.0)
+        rem = end - now_mono
+        if rem <= 0:
+            return 0.0, None
+        frac = min(1.0, rem / max(0.5, state.developing_duration_sec))
+        return frac, f"Developing  {rem:.1f}s"
+    t = now_mono - done
+    if t >= FRESH_FADE_SEC:
+        return 0.0, None
+    return FRESH_HOLD_ALPHA * (1.0 - t / FRESH_FADE_SEC) ** 1.5, None
+
+
 def _fmt_captured(rec: PhotoRecord) -> tuple[str, str]:
     """('15 Dec 2026', '19:36') from the record timestamp, falling back to the filename."""
     try:
@@ -104,10 +138,10 @@ class UiRenderer:
         self.fonts: ThemeFonts | None = None
         self._thumb_cache: dict[str, pygame.Surface] = {}
         self._full_cache: tuple[str, pygame.Surface] | None = None
+        self._veils: dict[tuple[tuple[int, int], tuple[int, ...]], pygame.Surface] = {}
         self._preset_ref_img: Image.Image | None = None
         self._preset_thumb_cache: dict[str, pygame.Surface] = {}
         self._hist_surf: pygame.Surface | None = None
-        self._veil: pygame.Surface | None = None
         self._has_frame = False
 
     # ------------------------------------------------------------------ helpers
@@ -170,13 +204,15 @@ class UiRenderer:
     def _load_thumb_surface(
         self, path_str: str, size: tuple[int, int], *, cover: bool = False, radius: int = 0
     ) -> pygame.Surface | None:
-        key = f"{path_str}:{size[0]}x{size[1]}:{int(cover)}:{radius}"
+        p = Path(path_str)
+        try:
+            mtime = p.stat().st_mtime_ns  # a Look render replaces the file: reload it
+        except OSError:
+            return None
+        key = f"{path_str}:{mtime}:{size[0]}x{size[1]}:{int(cover)}:{radius}"
         cached = self._thumb_cache.get(key)
         if cached is not None:
             return cached
-        p = Path(path_str)
-        if not p.exists():
-            return None
         try:
             with Image.open(p) as im:
                 rgb = im.convert("RGB")
@@ -209,20 +245,38 @@ class UiRenderer:
             return None
 
     def _load_full_surface(self, path_str: str, box_size: tuple[int, int]) -> pygame.Surface | None:
-        if self._full_cache and self._full_cache[0] == path_str:
-            return self._full_cache[1]
         p = Path(path_str)
-        if not p.exists():
+        try:
+            key = f"{path_str}:{p.stat().st_mtime_ns}"
+        except OSError:
             return None
+        if self._full_cache and self._full_cache[0] == key:
+            return self._full_cache[1]
         try:
             with Image.open(p) as im:
                 rgb = im.convert("RGB")
                 rgb.thumbnail(box_size, Image.Resampling.BILINEAR)
                 surf = pygame.image.frombuffer(rgb.tobytes(), rgb.size, "RGB").convert()
-            self._full_cache = (path_str, surf)
+            self._full_cache = (key, surf)
             return surf
         except Exception:
             return None
+
+    def _draw_veil(
+        self, canvas: pygame.Surface, rect: pygame.Rect, amount: float, milky: bool, pal: UiPalette
+    ) -> None:
+        """Cover a photo with a flat veil: milky white for instant film, the mat colour otherwise."""
+        colour = (244, 243, 238) if milky else pal.mat[:3]
+        key = (rect.size, colour)
+        surf = self._veils.get(key)
+        if surf is None:
+            if len(self._veils) > 16:
+                self._veils.clear()
+            surf = pygame.Surface(rect.size)
+            surf.fill(colour)
+            self._veils[key] = surf
+        surf.set_alpha(int(round(255 * min(1.0, amount) ** 1.25 * (0.92 if milky else 1.0))))
+        canvas.blit(surf, rect.topleft)
 
     def _header(
         self,
@@ -490,6 +544,9 @@ class UiRenderer:
         if state.processing_pending > 0:
             r_p = pygame.Rect(x0, 8, min(96, right_limit - x0), 32)
             self._chip(canvas, fonts, pal, state, r_p, f"Saving {state.processing_pending}", active=True)
+        elif state.developing_count > 0:
+            r_d = pygame.Rect(x0, 8, min(132, right_limit - x0), 32)
+            self._chip(canvas, fonts, pal, state, r_d, f"Developing {state.developing_count}", icon="develop")
         elif state.pack_counter_enabled and preset.pack_counter:
             r_pk = pygame.Rect(x0, 8, min(92, right_limit - x0), 32)
             self._chip(canvas, fonts, pal, state, r_pk, f"Pack {state.pack_shots_left}/{state.pack_capacity}", icon="develop")
@@ -499,7 +556,9 @@ class UiRenderer:
             compact = state.flash_mode != "none"  # the flash chip takes some of the bar
             disk_txt = "Disk low" if stats.disk_low else (f"{gb:.0f} GB" if compact and gb >= 10 else f"{gb:.1f} GB")
             q_pending = sync_summary.get("pending", 0) + sync_summary.get("failed", 0) + sync_summary.get("uploading", 0)
-            if state.sync_enabled:
+            if state.sync_enabled and state.sync_offline and q_pending > 0:
+                sync_txt = f"Offline ↑{q_pending}"
+            elif state.sync_enabled:
                 sync_txt = f"↑{q_pending}" if q_pending > 0 else "Synced"
             else:
                 sync_txt = "Local"
@@ -1077,13 +1136,18 @@ class UiRenderer:
             mat = pygame.Rect(card.x + 6, card.y + 6, card.width - 12, 136)
             draw_rrect(canvas, mat, pal.mat, radius=R_MD)
             ts = self._load_thumb_surface(rec.thumb_path, (mat.width - 12, mat.height - 12))
-            if ts is not None:
-                canvas.blit(ts, ts.get_rect(center=mat.center))
-            day, tm = _fmt_captured(rec)
             pdef = self._preset_def(rec.look_id)
+            veil, badge = develop_veil(rec, state, pdef.developing_anim, now_mono)
+            if ts is not None:
+                tr = ts.get_rect(center=mat.center)
+                canvas.blit(ts, tr)
+                if veil > 0.0:
+                    self._draw_veil(canvas, tr, veil, pdef.developing_anim, pal)
+            day, tm = _fmt_captured(rec)
             blit_text(canvas, fonts.card_title, f"{day}  {tm}".strip(), pal.fg, midleft=(card.x + 12, card.y + 158),
                       max_w=card.width - 24)
-            meta = f"{pdef.label}  ·  {rec.sync_status.title()}"
+            status = "Developing…" if rec.render_state == "pending" else rec.sync_status.title()
+            meta = f"{pdef.label}  ·  {status}"
             blit_text(canvas, fonts.caption, meta, pal.text_muted, midleft=(card.x + 12, card.y + 177),
                       max_w=card.width - 24)
             hits.append(HitBox(card, "gallery_open_idx", abs_idx))
@@ -1116,20 +1180,20 @@ class UiRenderer:
             img_rect = full_surf.get_rect(center=frame_rect.center)
             canvas.blit(full_surf, img_rect)
 
-        # Cosmetic instant "developing" veil (~6.5 s fade from milky white)
-        dev_end = max(state.developing_until_mono, state.recent_instant_rel_paths.get(rec.rel_path, 0.0))
-        if pdef.developing_anim and now_mono < dev_end:
-            rem = dev_end - now_mono
-            frac = max(0.0, min(1.0, rem / max(0.5, state.developing_duration_sec)))
-            if self._veil is None or self._veil.get_size() != img_rect.size:
-                self._veil = pygame.Surface(img_rect.size)
-                self._veil.fill((244, 243, 238))
-            self._veil.set_alpha(int(round(235 * (frac ** 1.25))))
-            canvas.blit(self._veil, img_rect.topleft)
+        # "Developing" veil: fresh photos fade in once their Look has rendered;
+        # instant presets use the slower milky reveal (also replayable with Develop)
+        veil, badge_txt = develop_veil(rec, state, pdef.developing_anim, now_mono)
+        if pdef.developing_anim and now_mono < state.developing_until_mono:
+            rem = state.developing_until_mono - now_mono
+            veil = max(veil, min(1.0, rem / max(0.5, state.developing_duration_sec)))
+            badge_txt = f"Developing  {rem:.1f}s"
+        if veil > 0.0:
+            self._draw_veil(canvas, img_rect, veil, pdef.developing_anim, pal)
+        if badge_txt:
             badge = pygame.Rect(0, 0, 176, 30)
             badge.midtop = (frame_rect.centerx, frame_rect.y + 12)
             draw_rrect(canvas, badge, pal.selected_bg, radius=15)
-            blit_text(canvas, fonts.badge, f"Developing  {rem:.1f}s", pal.selected_fg, center=badge.center)
+            blit_text(canvas, fonts.badge, badge_txt, pal.selected_fg, center=badge.center)
 
         if state.gallery_show_info:
             info_r = pygame.Rect(frame_rect.x + 6, frame_rect.bottom - 108, frame_rect.width - 12, 102)

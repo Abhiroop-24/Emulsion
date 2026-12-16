@@ -99,20 +99,52 @@ def test_wifi_flapping_backoff_and_recovery(tmp_path: Path) -> None:
     runner = FlakyRcloneRunner(fail_times=2)
     runner.set_expected(jpg)
     settings = SyncSettings(True, "gdrive", "RetroCam", 512, 1, False)
-    worker = RcloneSyncWorker(settings, db, runner=runner)
+    worker = RcloneSyncWorker(settings, db, runner=runner, connectivity=lambda: True)
 
     try:
         # Attempt 1 & 2 fail (Wi-Fi flapping)
         assert worker.process_once(now_ts=100.0)
         assert db.get_photo(pid).sync_status == "failed"
         assert worker.process_once(now_ts=101.0) is False  # Backoff prevents immediate retry
-        assert worker.process_once(now_ts=106.0) is True   # Backoff elapsed -> 2nd attempt fails
-        assert worker.process_once(now_ts=122.0) is True   # 3rd attempt succeeds & verifies!
+        assert worker.process_once(now_ts=106.1) is True   # 5 s +/-20% elapsed -> 2nd attempt fails
+        assert worker.process_once(now_ts=124.2) is True   # 15 s +/-20% elapsed -> 3rd succeeds & verifies
         assert db.get_photo(pid).sync_status == "synced"
         assert json.loads(sidecar.read_text())["sync"]["status"] == "synced"
         assert jpg.exists()  # delete_after_upload=False never deletes local photo
     finally:
         db.close()
+
+
+def test_offline_waits_without_using_retries_and_resumes(tmp_path: Path) -> None:
+    db = StorageDB(tmp_path / "retrocam.db")
+    pid, jpg, _ = _seed_photo(db, tmp_path)
+    runner = FlakyRcloneRunner(fail_times=1)
+    runner.set_expected(jpg)
+    net = {"up": True}
+    settings = SyncSettings(True, "gdrive", "RetroCam", 512, 1, False)
+    worker = RcloneSyncWorker(settings, db, runner=runner, connectivity=lambda: net["up"])
+    try:
+        assert worker.process_once(now_ts=100.0)  # first attempt fails: backoff 5 s
+        net["up"] = False
+        for t in (110.0, 200.0, 5000.0, 50000.0):  # hours offline
+            assert worker.process_once(now_ts=t) is False
+        assert worker.online is False and runner.calls == 1
+        with sqlite3.connect(tmp_path / "retrocam.db") as c:
+            assert c.execute("SELECT attempts FROM upload_queue").fetchone()[0] == 1
+        net["up"] = True
+        assert worker.process_once(now_ts=50001.0) is False  # waits for the 30 s recheck
+        assert worker.process_once(now_ts=50031.0) is True  # back online: uploads at once
+        assert worker.online and db.get_photo(pid).sync_status == "synced"
+    finally:
+        db.close()
+
+
+def test_backoff_schedule_grows_to_15_minutes() -> None:
+    from retrocam.sync import compute_backoff_sec
+
+    assert [compute_backoff_sec(a) for a in range(8)] == [5, 15, 45, 120, 300, 600, 900, 900]
+    for _ in range(50):
+        assert 720 <= compute_backoff_sec(20, jitter=0.2) <= 1080
 
 
 def test_real_rclone_cli_end_to_end(tmp_path: Path) -> None:
@@ -140,7 +172,7 @@ def test_corrupted_file_in_queue_marks_permanent_failure(tmp_path: Path) -> None
     jpg.write_bytes(b"\xff\xd8\xff\xe0CORRUPT")
     runner = FlakyRcloneRunner(fail_times=0)
     settings = SyncSettings(True, "gdrive", "RetroCam", 512, 1, False)
-    worker = RcloneSyncWorker(settings, db, runner=runner)
+    worker = RcloneSyncWorker(settings, db, runner=runner, connectivity=lambda: True)
     try:
         assert worker.process_once(now_ts=100.0)
         assert db.get_photo(pid).sync_status == "error"

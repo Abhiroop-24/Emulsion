@@ -36,6 +36,7 @@ class PhotoRecord:
     zoom: float
     sync_status: str
     render_seed: int = 0
+    render_state: str = "done"  # "pending": quick cleaned JPEG saved, Look still rendering
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS photos (
     zoom REAL NOT NULL,
     sync_status TEXT NOT NULL DEFAULT 'pending',
     render_seed INTEGER NOT NULL DEFAULT 0,
+    render_state TEXT NOT NULL DEFAULT 'done',
     created_at REAL NOT NULL
 );
 
@@ -120,6 +122,8 @@ class StorageDB:
             cols = {str(r[1]) for r in self._conn.execute("PRAGMA table_info(photos)").fetchall()}
             if "render_seed" not in cols:
                 self._conn.execute("ALTER TABLE photos ADD COLUMN render_seed INTEGER NOT NULL DEFAULT 0")
+            if "render_state" not in cols:
+                self._conn.execute("ALTER TABLE photos ADD COLUMN render_state TEXT NOT NULL DEFAULT 'done'")
             # Recover any jobs left 'in_progress' after sudden power loss / SIGKILL
             self._conn.execute(
                 "UPDATE upload_queue SET status='pending', next_retry_at=0.0, updated_at=? WHERE status='in_progress'",
@@ -157,9 +161,14 @@ class StorageDB:
         zoom: float,
         enqueue_upload: bool,
         render_seed: int = 0,
+        render_pending: bool = False,
     ) -> int:
+        """Index a saved photo. With render_pending the upload is held back until
+        finish_render() records the final JPEG (only the final image is uploaded)."""
         now = time.time()
         sync_status = "pending" if enqueue_upload else "local"
+        if render_pending:
+            enqueue_upload = False
         with self._lock:
             cur = self._conn.execute(
                 """
@@ -167,14 +176,14 @@ class StorageDB:
                     filename, rel_path, abs_path, thumb_path, dng_path, orig_path, sidecar_path,
                     captured_at, clock_unsynced, width, height, size_bytes, sha256,
                     look_id, look_strength, scene_mode, iso, shutter_us, ev, wb_label, zoom,
-                    sync_status, render_seed, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    sync_status, render_seed, render_state, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     filename, rel_path, abs_path, thumb_path, dng_path, orig_path, sidecar_path,
                     captured_at, int(clock_unsynced), width, height, size_bytes, sha256,
                     look_id, look_strength, scene_mode, iso, shutter_us, ev, wb_label, zoom,
-                    sync_status, int(render_seed), now,
+                    sync_status, int(render_seed), "pending" if render_pending else "done", now,
                 ),
             )
             photo_id = int(cur.lastrowid)
@@ -191,12 +200,57 @@ class StorageDB:
             self._conn.commit()
             return photo_id
 
+    def finish_render(
+        self,
+        photo_id: int,
+        *,
+        width: int,
+        height: int,
+        size_bytes: int,
+        sha256: str,
+        enqueue_upload: bool,
+    ) -> None:
+        """The Look render replaced the quick JPEG: record it, then queue the upload."""
+        now = time.time()
+        with self._lock:
+            r = self._conn.execute("SELECT abs_path, rel_path FROM photos WHERE id=?", (photo_id,)).fetchone()
+            if r is None:
+                return
+            self._conn.execute(
+                """UPDATE photos SET width=?, height=?, size_bytes=?, sha256=?, render_state='done',
+                   sync_status=? WHERE id=?""",
+                (width, height, size_bytes, sha256, "pending" if enqueue_upload else "local", photo_id),
+            )
+            if enqueue_upload:
+                self._conn.execute(
+                    """
+                    INSERT INTO upload_queue (
+                        photo_id, local_path, remote_rel_path, status, attempts,
+                        next_retry_at, expected_size, expected_sha256, updated_at
+                    ) VALUES (?, ?, ?, 'pending', 0, 0.0, ?, ?, ?)
+                    ON CONFLICT(photo_id) DO UPDATE SET status='pending', attempts=0, next_retry_at=0.0,
+                        expected_size=excluded.expected_size, expected_sha256=excluded.expected_sha256,
+                        updated_at=excluded.updated_at
+                    """,
+                    (photo_id, r["abs_path"], r["rel_path"], size_bytes, sha256, now),
+                )
+            self._conn.commit()
+
+    def list_pending_renders(self) -> list[PhotoRecord]:
+        """Photos whose Look render never finished (power cut / crash mid-render)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM photos WHERE render_state='pending' ORDER BY id ASC"
+            ).fetchall()
+        return [self._row_to_photo(r) for r in rows]
+
     def enqueue_existing_local_photos(self) -> int:
-        """Queue any photos saved while sync was off."""
+        """Queue any photos saved while sync was off (never one still rendering)."""
         now = time.time()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, abs_path, rel_path, size_bytes, sha256 FROM photos WHERE sync_status IN ('local', 'failed')"
+                "SELECT id, abs_path, rel_path, size_bytes, sha256 FROM photos "
+                "WHERE sync_status IN ('local', 'failed') AND render_state='done'"
             ).fetchall()
             count = 0
             for r in rows:
@@ -320,6 +374,26 @@ class StorageDB:
             )
             self._conn.commit()
 
+    def count_due_uploads(self, now_ts: float | None = None) -> int:
+        now = time.time() if now_ts is None else now_ts
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM upload_queue WHERE status IN ('pending', 'failed') AND next_retry_at <= ?",
+                (now,),
+            ).fetchone()
+        return int(r["c"]) if r is not None else 0
+
+    def retry_failed_now(self, now_ts: float | None = None) -> int:
+        """Back online: retry failed uploads now instead of waiting out their backoff."""
+        now = time.time() if now_ts is None else now_ts
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE upload_queue SET next_retry_at=?, updated_at=? WHERE status='failed' AND next_retry_at > ?",
+                (now, now, now),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     def get_sync_summary(self) -> dict[str, int]:
         with self._lock:
             rows = self._conn.execute(
@@ -357,4 +431,5 @@ class StorageDB:
             zoom=float(r["zoom"]),
             sync_status=str(r["sync_status"]),
             render_seed=int(r["render_seed"]) if "render_seed" in r.keys() else 0,
+            render_state=str(r["render_state"]) if "render_state" in r.keys() else "done",
         )

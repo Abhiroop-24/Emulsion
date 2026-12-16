@@ -7,10 +7,12 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+import random
+import socket
 import subprocess
 import threading
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 from retrocam.config.schema import SyncSettings
 from retrocam.storage import QueueJob, StorageDB, atomic_write_text
@@ -117,10 +119,26 @@ def validate_local_upload_candidate(job: QueueJob) -> tuple[bool, str | None, st
     return True, None, md5_hex
 
 
-def compute_backoff_sec(attempts: int) -> float:
-    schedule = (5.0, 15.0, 45.0, 120.0, 300.0)
-    idx = max(0, min(len(schedule) - 1, attempts))
-    return schedule[idx]
+BACKOFF_SCHEDULE = (5.0, 15.0, 45.0, 120.0, 300.0, 600.0, 900.0)
+OFFLINE_RECHECK_SEC = 30.0
+
+
+def compute_backoff_sec(attempts: int, jitter: float = 0.0) -> float:
+    """5 s, 15 s, 45 s, 2 min, 5 min, 10 min, then every 15 min; +/- jitter fraction."""
+    idx = max(0, min(len(BACKOFF_SCHEDULE) - 1, attempts))
+    base = BACKOFF_SCHEDULE[idx]
+    if jitter > 0:
+        base *= 1.0 + random.uniform(-jitter, jitter)
+    return base
+
+
+def internet_reachable(host: str = "www.googleapis.com", port: int = 443, timeout: float = 3.0) -> bool:
+    """Cheap check (DNS + TCP connect) before spending an rclone attempt."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 class RcloneSyncWorker:
@@ -131,10 +149,17 @@ class RcloneSyncWorker:
         settings: SyncSettings,
         db: StorageDB,
         runner: RcloneRunner | None = None,
+        connectivity: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
         self._runner = runner or CliRcloneRunner()
+        if connectivity is None:
+            # a local-folder "remote" (tests, USB disk) needs no network
+            connectivity = (lambda: True) if settings.remote_name.startswith("/") else internet_reachable
+        self._connectivity = connectivity
+        self.online = True
+        self._next_online_check = 0.0
         self._enabled = settings.enabled
         self._stop_ev = threading.Event()
         self._thread: threading.Thread | None = None
@@ -163,6 +188,25 @@ class RcloneSyncWorker:
         """Attempt one queued upload job. Returns True if a job was processed."""
         if not self._enabled:
             return False
+        now = time.time() if now_ts is None else now_ts
+        if self._db.count_due_uploads(now_ts=now) == 0:
+            return False
+        # Offline: wait without using up retries; on reconnect, retry failed uploads at once
+        if not self.online and now < self._next_online_check:
+            return False
+        reachable = self._connectivity()
+        if not reachable:
+            if self.online:
+                log.info("Offline: uploads paused, %d waiting", self._db.count_due_uploads(now_ts=now))
+            self.online = False
+            self.last_error = "Offline"
+            self._next_online_check = now + OFFLINE_RECHECK_SEC
+            return False
+        if not self.online:
+            n = self._db.retry_failed_now(now_ts=now)
+            log.info("Back online: resuming uploads (%d failed uploads retried now)", n)
+            self.online = True
+            self.last_error = None
         job = self._db.claim_next_upload(now_ts=now_ts)
         if job is None:
             return False
@@ -196,7 +240,7 @@ class RcloneSyncWorker:
         dest = self._remote_spec(job.remote_rel_path)
         ok_up, up_err = self._runner.upload_file(Path(job.local_path), dest, self._settings.bwlimit_kbps)
         if not ok_up:
-            backoff = compute_backoff_sec(job.attempts)
+            backoff = compute_backoff_sec(job.attempts, jitter=0.2)
             self.last_error = up_err or "Upload failed"
             log.warning("Upload retry in %.0fs for %s: %s", backoff, job.remote_rel_path, self.last_error)
             self._db.mark_upload_failed(
@@ -218,7 +262,7 @@ class RcloneSyncWorker:
                 job.photo_id,
                 msg,
                 permanent=False,
-                backoff_sec=compute_backoff_sec(job.attempts),
+                backoff_sec=compute_backoff_sec(job.attempts, jitter=0.2),
                 now_ts=now_ts,
             )
             return True
@@ -231,7 +275,7 @@ class RcloneSyncWorker:
                 job.photo_id,
                 msg,
                 permanent=False,
-                backoff_sec=compute_backoff_sec(job.attempts),
+                backoff_sec=compute_backoff_sec(job.attempts, jitter=0.2),
                 now_ts=now_ts,
             )
             return True

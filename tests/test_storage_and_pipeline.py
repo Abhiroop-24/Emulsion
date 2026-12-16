@@ -23,9 +23,11 @@ def test_atomic_paths_collision_free_and_unsynced(tmp_path: Path) -> None:
     p2 = allocate_photo_paths(dcim, thumbs, now=fixed_dt, clock_synced=True)
     p_unsync = allocate_photo_paths(dcim, thumbs, now=fixed_dt, clock_synced=False)
     assert p1.jpeg_path != p2.jpeg_path
-    assert p1.jpeg_path.name == "IMG_20261215_204500.jpg"
-    assert p2.jpeg_path.name == "IMG_20261215_204500_01.jpg"
-    assert "_UNSYNC" in p_unsync.jpeg_path.name
+    assert p1.jpeg_path.relative_to(dcim).as_posix() == "20261215/IMG_0001.jpg"
+    assert p2.jpeg_path.name == "IMG_0002.jpg"
+    assert p_unsync.jpeg_path.name == "IMG_0003.jpg"  # unsynced clock is recorded in the sidecar
+    assert p1.rel_path == "20261215/IMG_0001.jpg"
+    assert p1.orig_path.name == "IMG_0001_orig.jpg" and p1.sidecar_path.name == "IMG_0001.json"
 
     atomic_write_bytes(p1.jpeg_path, b"hello")
     assert p1.jpeg_path.read_bytes() == b"hello"
@@ -142,3 +144,30 @@ def test_histogram_and_throttle_parser() -> None:
     raw, uv, th, uvh, thh = parse_throttled_flags("throttled=0x50005")
     assert raw == 0x50005
     assert uv and th and uvh and thh
+
+
+def test_photo_counter_continues_across_days_restarts_and_wraps(tmp_path: Path) -> None:
+    from retrocam.storage import paths as paths_mod
+
+    dcim = tmp_path / "DCIM"
+    thumbs = tmp_path / "thumbs"
+    # Existing card: highest number on disk wins over a missing counter file
+    (dcim / "20261214").mkdir(parents=True)
+    (dcim / "20261214" / "IMG_0041.jpg").write_bytes(b"x")
+    (dcim / "20261214" / "IMG_0041_orig.jpg").write_bytes(b"x")
+    p = allocate_photo_paths(dcim, thumbs, now=datetime(2026, 12, 15, 9, 0, 0))
+    assert p.rel_path == "20261215/IMG_0042.jpg"
+    assert (dcim / ".img_counter").read_text().strip() == "42"
+
+    # "Restart": forget the in-memory counter; the counter file keeps numbers from being reused
+    paths_mod._LAST_NUMBER.clear()
+    (dcim / "20261214" / "IMG_0041.jpg").unlink()
+    p2 = allocate_photo_paths(dcim, thumbs, now=datetime(2026, 12, 16, 9, 0, 0))
+    assert p2.rel_path == "20261216/IMG_0043.jpg"
+
+    # Wrap 9999 -> 0001, skipping a name already used in that day's folder
+    paths_mod._LAST_NUMBER.clear()
+    (dcim / ".img_counter").write_text("9999\n")
+    (dcim / "20261216" / "IMG_0001.jpg").write_bytes(b"x")
+    p3 = allocate_photo_paths(dcim, thumbs, now=datetime(2026, 12, 16, 9, 1, 0))
+    assert p3.stem == "IMG_0002"
