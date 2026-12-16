@@ -77,6 +77,6 @@ def test_ui_state_machine_themes_presets_and_seed(tmp_path: Path) -> None:
 
 def test_headless_screenshots_all_screens(tmp_path: Path) -> None:
     files = render_headless_screenshots(REPO_ROOT / "config", tmp_path / "shots")
-    assert len(files) == 26
+    assert len(files) == 34  # 17 screens x 2 sizes, incl. the phone-gallery QR screens
     for f in files:
         assert f.exists() and f.stat().st_size > 1000

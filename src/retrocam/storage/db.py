@@ -37,6 +37,7 @@ class PhotoRecord:
     sync_status: str
     render_seed: int = 0
     render_state: str = "done"  # "pending": quick cleaned JPEG saved, Look still rendering
+    favorite: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,7 @@ CREATE TABLE IF NOT EXISTS photos (
     sync_status TEXT NOT NULL DEFAULT 'pending',
     render_seed INTEGER NOT NULL DEFAULT 0,
     render_state TEXT NOT NULL DEFAULT 'done',
+    favorite INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 
@@ -124,6 +126,8 @@ class StorageDB:
                 self._conn.execute("ALTER TABLE photos ADD COLUMN render_seed INTEGER NOT NULL DEFAULT 0")
             if "render_state" not in cols:
                 self._conn.execute("ALTER TABLE photos ADD COLUMN render_state TEXT NOT NULL DEFAULT 'done'")
+            if "favorite" not in cols:
+                self._conn.execute("ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
             # Recover any jobs left 'in_progress' after sudden power loss / SIGKILL
             self._conn.execute(
                 "UPDATE upload_queue SET status='pending', next_retry_at=0.0, updated_at=? WHERE status='in_progress'",
@@ -292,6 +296,23 @@ class StorageDB:
             self._conn.commit()
             return rec
 
+    def set_favorite(self, photo_id: int, favorite: bool) -> bool:
+        with self._lock:
+            cur = self._conn.execute("UPDATE photos SET favorite=? WHERE id=?", (1 if favorite else 0, photo_id))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def photos_version(self) -> tuple[int, int, int, int]:
+        """Cheap change marker for polling clients: (count, max id, pending renders, synced)."""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT COUNT(*) AS c, COALESCE(MAX(id), 0) AS m, "
+                "SUM(CASE WHEN render_state='pending' THEN 1 ELSE 0 END) AS p, "
+                "SUM(CASE WHEN sync_status='synced' THEN 1 ELSE 0 END) AS s, "
+                "SUM(favorite) AS f FROM photos"
+            ).fetchone()
+        return (int(r["c"] or 0), int(r["m"] or 0), int(r["p"] or 0), int(r["s"] or 0) * 1000 + int(r["f"] or 0))
+
     def count_photos(self) -> int:
         with self._lock:
             r = self._conn.execute("SELECT COUNT(*) AS c FROM photos").fetchone()
@@ -432,4 +453,5 @@ class StorageDB:
             sync_status=str(r["sync_status"]),
             render_seed=int(r["render_seed"]) if "render_seed" in r.keys() else 0,
             render_state=str(r["render_state"]) if "render_state" in r.keys() else "done",
+            favorite=bool(r["favorite"]) if "favorite" in r.keys() else False,
         )

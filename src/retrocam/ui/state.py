@@ -14,6 +14,7 @@ class AppScreen(str, Enum):
     PRESETS = "presets"
     MANUAL = "manual"
     GALLERY = "gallery"
+    PHONE = "phone"
     SETTINGS = "settings"
     CAPTURING = "capturing"
     ERROR = "error"
@@ -138,6 +139,13 @@ class UiState:
     fresh_done: dict[str, float] = field(default_factory=dict)
     developing_count: int = 0
     sync_offline: bool = False
+
+    # Phone gallery (QR screen): link, how many phones were seen in the last 45 s
+    phone_url: str = ""
+    phone_ip: str = ""
+    phone_clients: int = 0
+    phone_available: bool = False
+    phone_return: AppScreen = AppScreen.SETTINGS
 
     # Transient capture / overlay / error state
     countdown_active: bool = False

@@ -57,6 +57,16 @@ class SyncSettings:
 
 
 @dataclass(frozen=True)
+class PhoneSettings:
+    """Phone gallery served on the local network (QR code on the camera)."""
+
+    enabled: bool = True
+    port: int = 8080
+    allow_delete: bool = True
+    remote_shutter: bool = True
+
+
+@dataclass(frozen=True)
 class StreamConfig:
     width: int
     height: int
@@ -199,6 +209,7 @@ class RetroCamConfig:
     calibration: CalibrationSettings
     presets: PresetsCatalogue
     flash: FlashSettings = field(default_factory=FlashSettings)
+    phone: PhoneSettings = field(default_factory=PhoneSettings)
 
 
 def _require_dict(obj: Any, ctx: str) -> dict[str, Any]:
@@ -369,6 +380,16 @@ def validate_config_dicts(
     if defaults_settings.self_timer_sec not in (0, 2, 10):
         raise ConfigValidationError("defaults.self_timer_sec must be 0, 2, or 10")
 
+    phone_sec = app_raw.get("phone") or {}
+    if not isinstance(phone_sec, dict):
+        raise ConfigValidationError("phone must be a mapping")
+    phone_settings = PhoneSettings(
+        enabled=bool(phone_sec.get("enabled", True)),
+        port=_require_int({"port": phone_sec.get("port", 8080)}, "port", 1024, 65535, "phone"),
+        allow_delete=bool(phone_sec.get("allow_delete", True)),
+        remote_shutter=bool(phone_sec.get("remote_shutter", True)),
+    )
+
     sync_settings = SyncSettings(
         enabled=_require_bool(sync_sec, "enabled", "sync"),
         remote_name=_require_str(sync_sec, "remote_name", "sync"),
@@ -521,4 +542,5 @@ def validate_config_dicts(
         calibration=cal_settings,
         presets=presets_cat,
         flash=parse_flash_settings(flash_raw),
+        phone=phone_settings,
     )

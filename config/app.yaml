@@ -27,6 +27,12 @@ defaults:
   self_timer_sec: 0        # 0 | 2 | 10
   burst_count: 1           # 1..5
 
+phone:
+  enabled: true            # phone gallery: Settings -> Phone gallery shows a QR code to scan
+  port: 8080
+  allow_delete: true       # phones may delete photos (asks first)
+  remote_shutter: true     # phones may take photos (Remote tab)
+
 sync:
   enabled: true
   remote_name: "gdrive"

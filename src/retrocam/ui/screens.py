@@ -21,6 +21,7 @@ from retrocam.config.schema import RetroCamConfig
 from retrocam.looks.registry import render_preset_thumbnail
 from retrocam.storage.db import PhotoRecord
 from retrocam.system.monitor import SystemStats
+from retrocam.web.qr import encode as qr_encode
 from retrocam.ui.state import (
     AppScreen,
     METERING_LABELS,
@@ -366,6 +367,7 @@ class UiRenderer:
         if state.screen in (
             AppScreen.GALLERY,
             AppScreen.SETTINGS,
+            AppScreen.PHONE,
             AppScreen.FULL_MENU,
             AppScreen.QUICK_MENU,
             AppScreen.PRESETS,
@@ -395,6 +397,8 @@ class UiRenderer:
             hitboxes.extend(self._render_gallery(canvas, fonts, pal, state, photos, now_mono))
         elif state.screen == AppScreen.SETTINGS:
             hitboxes.extend(self._render_settings(canvas, fonts, pal, state, stats, sync_summary))
+        elif state.screen == AppScreen.PHONE:
+            hitboxes.extend(self._render_phone(canvas, fonts, pal, state, stats))
         elif state.screen == AppScreen.ERROR:
             hitboxes.extend(self._render_error_screen(canvas, fonts, pal, state))
 
@@ -1098,6 +1102,10 @@ class UiRenderer:
             draw_icon(canvas, "gallery", _W // 2, 218, 30, pal.text_sec)
             blit_text(canvas, fonts.subtitle, "No photos yet", pal.fg, center=(_W // 2, 280))
             blit_text(canvas, fonts.caption, "Photos you take will appear here.", pal.text_muted, center=(_W // 2, 304))
+            if state.phone_available:
+                r_phone = pygame.Rect(r_back.x - 12 - 36, 10, 36, 36)
+                draw_button(canvas, r_phone, pal, icon="phone", icon_size=18, hover=self._hover(r_phone, state))
+                hits.append(HitBox(r_phone, "open_phone"))
             return hits
 
         if state.gallery_fullscreen:
@@ -1121,6 +1129,10 @@ class UiRenderer:
                   center=((r_prev.right + r_next.left) // 2, 28))
         hits.append(HitBox(r_prev, "gallery_page", -1))
         hits.append(HitBox(r_next, "gallery_page", 1))
+        if state.phone_available:
+            r_phone = pygame.Rect(r_prev.x - 12 - 36, 10, 36, 36)
+            draw_button(canvas, r_phone, pal, icon="phone", icon_size=18, hover=self._hover(r_phone, state))
+            hits.append(HitBox(r_phone, "open_phone"))
 
         gap = 12
         cw = (_W - 2 * _M - 2 * gap) // 3
@@ -1278,6 +1290,9 @@ class UiRenderer:
             ("calibration", "Flat-field calibration", state.calibration_enabled, False),
             ("sync", "Google Drive sync", state.sync_enabled, False),
             ("wifi_info", "Wi-Fi", wifi_lbl, False),
+            ("phone", "Phone gallery",
+             (f"{state.phone_clients} connected" if state.phone_clients else "Scan QR code") if state.phone_available else "Off",
+             True),
             ("storage_info", "Storage", disk_lbl, False),
             ("shutdown", "Safe power off", "", True),
             ("about", "About", f"RetroCam v{self.cfg.app.version}  ·  Pi 3B+", False),
@@ -1339,6 +1354,110 @@ class UiRenderer:
                 cancel=("Cancel", "shutdown_cancel"),
                 confirm=("Power off", "shutdown_confirm"),
             )
+        return hits
+
+    # ------------------------------------------------------------------ phone gallery
+
+    def _qr_surface(self, url: str, box: int, pal: UiPalette) -> pygame.Surface:
+        key = (url, box)
+        cached = getattr(self, "_qr_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        m = qr_encode(url)
+        n = len(m) + 6  # 3-module quiet zone each side inside the white card
+        px = max(2, box // n)
+        side = px * n
+        surf = pygame.Surface((side, side))
+        surf.fill((255, 255, 255))
+        ink = (12, 12, 12)
+        for y, row in enumerate(m):
+            for x, dark in enumerate(row):
+                if dark:
+                    surf.fill(ink, pygame.Rect((x + 3) * px, (y + 3) * px, px, px))
+        self._qr_cache = (key, surf)
+        return surf
+
+    def _render_phone(
+        self,
+        canvas: pygame.Surface,
+        fonts: ThemeFonts,
+        pal: UiPalette,
+        state: UiState,
+        stats: SystemStats,
+    ) -> list[HitBox]:
+        hits: list[HitBox] = []
+        self._header(canvas, fonts, pal, "Phone gallery", "Scan to open on your phone", max_w=360)
+        r_back = pygame.Rect(_W - _M - 88, 10, 88, 36)
+        self._text_button(canvas, fonts, pal, state, r_back, "Back", icon="chevron_l")
+        hits.append(HitBox(r_back, "phone_back"))
+
+        online = state.phone_available and bool(state.phone_url) and not state.phone_ip.startswith("127.")
+        card = pygame.Rect(_M, 64, 300, 300)
+        if online:
+            draw_rrect(canvas, card, (255, 255, 255), radius=R_LG,
+                       border=pal.border_mid if pal.mode == "light" else None)
+            qr = self._qr_surface(state.phone_url, card.width - 8, pal)
+            canvas.blit(qr, qr.get_rect(center=card.center))
+            host = state.phone_url.split("//", 1)[-1].split("/", 1)[0]
+            blit_text(canvas, fonts.readout, host, pal.fg, center=(card.centerx, card.bottom + 26), max_w=card.width)
+            blit_text(canvas, fonts.caption, "The code holds a private key for this camera", pal.text_muted,
+                      center=(card.centerx, card.bottom + 50), max_w=card.width)
+        else:
+            draw_rrect(canvas, card, pal.surface, radius=R_LG, border=pal.border_dim)
+            draw_circle(canvas, (card.centerx, card.centery - 34), 34, pal.surface_alt)
+            draw_icon(canvas, "wifi", card.centerx, card.centery - 36, 30, pal.text_sec)
+            msg = "Phone gallery is off" if not state.phone_available else "No Wi-Fi connection"
+            blit_text(canvas, fonts.subtitle, msg, pal.fg, center=(card.centerx, card.centery + 22))
+            blit_text(canvas, fonts.caption, "Turn on your phone's hotspot or", pal.text_sec,
+                      center=(card.centerx, card.centery + 48))
+            blit_text(canvas, fonts.caption, "come back in range of home Wi-Fi", pal.text_sec,
+                      center=(card.centerx, card.centery + 66))
+
+        # right column: steps, network, status, new link
+        x0 = card.right + 24
+        col_w = _W - _M - x0
+        steps = (
+            ("Point your phone's camera", "at the code on the left"),
+            ("Tap the link that appears", "no app needed"),
+            ("Browse, save, shoot", "favourites, before/after, remote"),
+        )
+        y = 72
+        for i, (a, b) in enumerate(steps):
+            draw_circle(canvas, (x0 + 13, y + 14), 13, pal.selected_bg if i == 0 else pal.surface_alt)
+            blit_text(canvas, fonts.badge, str(i + 1), pal.selected_fg if i == 0 else pal.fg, center=(x0 + 13, y + 14))
+            blit_text(canvas, fonts.body_bold, a, pal.fg, midleft=(x0 + 36, y + 6), max_w=col_w - 36)
+            blit_text(canvas, fonts.caption, b, pal.text_muted, midleft=(x0 + 36, y + 24), max_w=col_w - 36)
+            y += 50
+
+        net = pygame.Rect(x0, 232, col_w, 70)
+        draw_rrect(canvas, net, pal.surface, radius=R_LG, border=pal.border_dim)
+        draw_icon(canvas, "wifi", net.x + 26, net.y + 26, 20, pal.fg)
+        ssid = stats.wifi_ssid if stats.wifi_connected and stats.wifi_ssid else ("Connected" if stats.wifi_connected else "Not connected")
+        blit_text(canvas, fonts.body_bold, ssid, pal.fg, midleft=(net.x + 46, net.y + 24), max_w=net.width - 60)
+        blit_text(canvas, fonts.caption, "Phone on this Wi-Fi, or camera", pal.text_muted, midleft=(net.x + 46, net.y + 43),
+                  max_w=net.width - 56)
+        blit_text(canvas, fonts.caption, "on your phone's hotspot", pal.text_muted, midleft=(net.x + 46, net.y + 58),
+                  max_w=net.width - 56)
+
+        pill = pygame.Rect(x0, 316, col_w, 40)
+        if state.phone_clients:
+            draw_rrect(canvas, pill, pal.selected_bg, radius=20)
+            draw_circle(canvas, (pill.x + 22, pill.centery), 5, pal.selected_fg)
+            n = state.phone_clients
+            blit_text(canvas, fonts.body_bold, f"{n} phone{'s' if n != 1 else ''} connected", pal.selected_fg,
+                      midleft=(pill.x + 36, pill.centery), max_w=pill.width - 46)
+        else:
+            draw_rrect(canvas, pill, pal.surface, radius=20, border=pal.border_dim)
+            draw_icon(canvas, "phone", pill.x + 22, pill.centery, 16, pal.text_sec)
+            blit_text(canvas, fonts.body, "Waiting for a phone…", pal.text_sec, midleft=(pill.x + 38, pill.centery),
+                      max_w=pill.width - 48)
+
+        r_new = pygame.Rect(x0, 400, col_w, 44)
+        self._text_button(canvas, fonts, pal, state, r_new, "New link", radius=12, font=fonts.body_bold,
+                          disabled=not state.phone_available)
+        blit_text(canvas, fonts.caption, "Signs out every phone", pal.text_muted, center=(r_new.centerx, r_new.bottom + 16))
+        if state.phone_available:
+            hits.append(HitBox(r_new, "phone_new_link"))
         return hits
 
     # ------------------------------------------------------------------ error

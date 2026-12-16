@@ -730,6 +730,17 @@ def _render_icon_surface(name: str, size: int, color: tuple[int, int, int]) -> p
         d.line((W * 0.24, W * 0.24, W * 0.76, W * 0.76), fill=col, width=lw)
         d.line((W * 0.76, W * 0.24, W * 0.24, W * 0.76), fill=col, width=lw)
 
+    elif name == "phone":
+        d.rounded_rectangle((W * 0.28, W * 0.08, W * 0.72, W * 0.92), radius=scale * 3, outline=col, width=lw)
+        d.line((W * 0.44, W * 0.80, W * 0.56, W * 0.80), fill=col, width=lw)
+
+    elif name == "wifi":
+        for i, r in enumerate((0.44, 0.30, 0.16)):
+            rr = W * r
+            d.arc((C - rr, W * 0.74 - rr, C + rr, W * 0.74 + rr), start=225, end=315, fill=col, width=lw)
+        rr = lw * 0.9
+        d.ellipse((C - rr, W * 0.76 - rr, C + rr, W * 0.76 + rr), fill=col)
+
     down = im.resize((s, s), Image.Resampling.LANCZOS)
     return pygame.image.frombuffer(down.tobytes(), (s, s), "RGBA").convert_alpha()
 

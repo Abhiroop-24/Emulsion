@@ -163,6 +163,33 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
         saved.extend(disp.save_pair(out_dir, "01b_live_light"))
         app.state.theme_mode = "dark"
 
+        # 8. Phone gallery QR screen (waiting, connected, light) and the gallery's phone button
+        from retrocam.web.server import PhoneGallery
+
+        phone = PhoneGallery(db, mgr, tmp_db_dir, port=0, host="127.0.0.1")
+        if phone.start():
+            try:
+                app.phone = phone
+                app.state.transition(AppScreen.GALLERY)
+                app.step_once(canvas)
+                saved.extend(disp.save_pair(out_dir, "06b_gallery_phone_button"))
+                app._dispatch_action("open_phone", None)
+                app.state.phone_ip = "192.168.1.12"
+                app.state.phone_url = phone.url("192.168.1.12")
+                app._phone_ip_checked = _time.monotonic() + 3600
+                app.step_once(canvas)
+                saved.extend(disp.save_pair(out_dir, "10_phone_qr"))
+                phone.note_client("192.168.1.40")
+                app.step_once(canvas)
+                saved.extend(disp.save_pair(out_dir, "10b_phone_connected"))
+                app.state.theme_mode = "light"
+                app.step_once(canvas)
+                saved.extend(disp.save_pair(out_dir, "10c_phone_light"))
+                app.state.theme_mode = "dark"
+            finally:
+                phone.stop()
+                app.phone = None
+
         app.state.transition(AppScreen.LIVE)
         app.state.set_toast("LOW POWER: undervoltage detected!", 10.0)
         app.step_once(canvas)
@@ -255,6 +282,29 @@ def main(argv: list[str] | None = None) -> int:
         preview_look_fn=preview_fn,
         flash=flash,
     )
+    if cfg.phone.enabled:
+        try:
+            from retrocam.web.server import PhoneGallery, PhoneHooks
+
+            phone = PhoneGallery(
+                db, mgr, cfg.app.data_dir,
+                PhoneHooks(
+                    request_shutter=app.request_shutter,
+                    preview_rgb=app.phone_preview_rgb,
+                    camera_status=app.phone_status,
+                    look_label=app.phone_look_label,
+                    on_new_client=app.phone_connected,
+                    retry_uploads=app.phone_retry_uploads,
+                ),
+                port=cfg.phone.port,
+                allow_delete=cfg.phone.allow_delete,
+                remote_shutter=cfg.phone.remote_shutter,
+                camera_name=cfg.app.name,
+            )
+            if phone.start():
+                app.phone = phone
+        except Exception:  # noqa: BLE001 - the camera must start even if the web side cannot
+            log.exception("Phone gallery failed to start")
     # SIGTERM (systemctl stop) now ends the loop cleanly instead of killing Python mid-write
     install_flash_safety(flash.off, request_stop=app.request_stop)
     # Remote shutter for tests and soak runs: pkill -USR1 -f '^/usr/bin/python3 -m retrocam.main'

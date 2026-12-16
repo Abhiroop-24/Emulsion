@@ -71,8 +71,13 @@ class RetroCamApp:
         preview_look_fn: PreviewLookFn | None = None,
         shutdown_dry_run: bool = False,
         flash: FlashController | None = None,
+        phone: Any | None = None,
     ) -> None:
         self.cfg = cfg
+        self.phone = phone
+        self._last_live_frame: np.ndarray | None = None
+        self._last_stats: SystemStats | None = None
+        self._phone_ip_checked = 0.0
         self.camera = camera
         self.display = display
         self.input_source = input_source
@@ -463,6 +468,18 @@ class RetroCamApp:
                 self.state.set_toast(f"Shutdown failed: {msg}")
             elif not self.shutdown_dry_run:
                 self._running = False
+        elif action == "open_phone":
+            if self.state.screen != AppScreen.PHONE:
+                self.state.phone_return = self.state.screen
+            self._refresh_phone_state(force=True)
+            self.state.transition(AppScreen.PHONE)
+        elif action == "phone_back":
+            self.state.transition(self.state.phone_return if self.state.phone_return != AppScreen.PHONE else AppScreen.LIVE)
+        elif action == "phone_new_link":
+            if self.phone is not None:
+                self.phone.rotate_token()
+                self._refresh_phone_state(force=True)
+                self.state.set_toast("New link: old phones signed out", 2.2)
         elif action == "retry_camera":
             self.state.fatal_error = None
             self.camera.stop()
@@ -605,6 +622,8 @@ class RetroCamApp:
             self._toggle_sync()
         elif key == "shutdown":
             self.state.confirm_shutdown = True
+        elif key == "phone":
+            self._dispatch_action("open_phone", None)
 
     def _cycle_flash(self, step: int) -> None:
         if self.flash is None or not self.flash.fitted:
@@ -848,6 +867,9 @@ class RetroCamApp:
         self.state.live_fps = self.camera.status.measured_fps
 
         stats = self.monitor.get_stats() if self.monitor else SystemStats(clock_synced=True, disk_free_mb=10240)
+        self._last_stats = stats
+        self._last_live_frame = live_frame
+        self._refresh_phone_state()
         if now - self._last_alert_check > 3.0:
             self._last_alert_check = now
             if stats.undervoltage_now:
@@ -957,8 +979,61 @@ class RetroCamApp:
         """Ask the main loop to exit (safe from a signal handler)."""
         self._running = False
 
+    # ------------------------------------------------------------------ phone gallery hooks
+
+    def _refresh_phone_state(self, force: bool = False) -> None:
+        if self.phone is None:
+            self.state.phone_available = False
+            return
+        self.state.phone_available = bool(getattr(self.phone, "running", False))
+        self.state.phone_clients = self.phone.active_clients()
+        now = time.monotonic()
+        if force or now - self._phone_ip_checked > 3.0:
+            self._phone_ip_checked = now
+            from retrocam.web.server import local_ip
+
+            ip = local_ip()
+            self.state.phone_ip = ip
+            self.state.phone_url = self.phone.url(ip)
+
+    def phone_preview_rgb(self) -> np.ndarray | None:
+        """Latest frame as shown on the screen (with the live Look preview), for the phone remote."""
+        return self._last_live_frame
+
+    def phone_status(self) -> dict[str, Any]:
+        st = self._last_stats
+        look = self.cfg.presets.presets.get(self.state.look_id)
+        return {
+            "look": self.state.look_id,
+            "lookLabel": look.label if look is not None and self.state.look_id != "none" else "",
+            "tempC": st.cpu_temp_c if st is not None else None,
+            "wifi": st.wifi_ssid if st is not None else "",
+            "offline": self.state.sync_offline,
+            "syncEnabled": self.state.sync_enabled,
+            "developing": self.state.developing_count,
+            "saving": self.state.processing_pending,
+            "flash": self.state.flash_mode,
+            "screen": self.state.screen.value,
+            "version": self.cfg.app.version,
+        }
+
+    def phone_look_label(self, look_id: str) -> str:
+        if look_id == "none":
+            return "No look"
+        look = self.cfg.presets.presets.get(look_id)
+        return look.label if look is not None else look_id.replace("_", " ").title()
+
+    def phone_connected(self, ip: str) -> None:
+        log.info("Phone gallery: phone connected from %s", ip)
+        self.state.set_toast("Phone connected", 1.8)
+
+    def phone_retry_uploads(self) -> int:
+        return self.db.retry_failed_now()
+
     def stop(self) -> None:
         self._running = False
+        if self.phone is not None:
+            self.phone.stop()
         if self.flash is not None:
             self.flash.off()  # first, before anything that could hang
         if self._capture_thread is not None and self._capture_thread.is_alive():
