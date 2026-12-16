@@ -3,3 +3,11 @@ rp1-test.service
 accounts-daemon.service
 wayvnc-control.service
 e2scrub_all.timer
+udisks2.service
+bluetooth.service
+nfs-client.target
+man-db.timer
+e2scrub_reap.service
+keyboard-setup.service
+console-setup.service
+masked: alsa-restore.service

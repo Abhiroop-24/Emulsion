@@ -5,8 +5,8 @@ measured on 16 Dec 2026 with no screen attached, so cage ran its headless backen
 
 | What | Measured | How |
 |---|---|---|
-| Kernel start → live view | 26.2–26.7 s (was 27.4–28.1 s) | 2 reboots, `Live view up` log line (CLOCK_BOOTTIME) |
-| Reboot command → live view | 39–42 s | includes shutdown and firmware; timed from another machine |
+| Kernel start → live view | 25.0–25.1 s (was 27.4–28.1 s) | 2 reboots, `Live view up` log line (CLOCK_BOOTTIME) |
+| Reboot command → live view | 37–38 s (was 39–42 s) | includes shutdown and firmware; timed from another machine |
 | Service restart → live view | 1.3–1.5 s after the app starts | crash, hang and `systemctl restart` tests |
 | Live view | camera 30 fps, UI 29–30 fps (27 fps with a Look previewed live) | `Live stats` log line, once a minute |
 | Shutter → saved JPEG | 2.9–3.4 s (any Look) | real app, remote shutter (SIGUSR1), live view running |
@@ -20,7 +20,13 @@ and each sidecar's `render` block records `shutter_to_saved_sec` and `shutter_to
 To press the shutter over SSH: `pkill -USR1 -f '^/usr/bin/python3 -m retrocam.main'`
 (match that exact pattern: a looser one also hits `cage`, which exits on SIGUSR1).
 
-## Where boot time goes
+Boot gains came in two steps: skipping pygame's `pkg_resources` import (27.4–28.1 s → 26.2–26.7 s),
+then disabling services the camera doesn't use (→ 25.0–25.1 s; RAM in use 350 → 309 MB):
+`udisks2`, `bluetooth`, `nfs-client.target`, `man-db.timer`, `e2scrub_reap`, `keyboard-setup`,
+`console-setup`, and `alsa-restore` (masked). `deploy/slimming_apply.sh` applies this and
+`deploy/slimming_restore.sh` undoes it.
+
+## Where boot time goes (before the service pass)
 
 | Phase | Time |
 |---|---|

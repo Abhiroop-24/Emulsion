@@ -13,7 +13,10 @@ if [ -f /etc/plymouth/plymouthd.conf.retrocam.bak ]; then
   sudo mv /etc/plymouth/plymouthd.conf.retrocam.bak /etc/plymouth/plymouthd.conf
 fi
 
-for u in glamor-test.service rp1-test.service accounts-daemon.service wayvnc-control.service e2scrub_all.timer; do
+sudo systemctl unmask alsa-restore.service || true
+for u in glamor-test.service rp1-test.service accounts-daemon.service wayvnc-control.service e2scrub_all.timer \
+         udisks2.service bluetooth.service nfs-client.target man-db.timer e2scrub_reap.service \
+         keyboard-setup.service console-setup.service; do
   if systemctl list-unit-files "$u" --no-legend | grep -q .; then
     sudo systemctl enable "$u" || true
   fi

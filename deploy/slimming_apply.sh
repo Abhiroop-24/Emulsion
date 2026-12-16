@@ -39,12 +39,28 @@ DISABLED_UNITS=(
   "accounts-daemon.service"
   "wayvnc-control.service"
   "e2scrub_all.timer"
+  # boot-speed pass (approved 2026-12-16): not needed on the camera
+  "udisks2.service"          # USB auto-mount (2.5 s at boot)
+  "bluetooth.service"
+  "nfs-client.target"        # network file shares
+  "man-db.timer"
+  "e2scrub_reap.service"
+  "keyboard-setup.service"   # no keyboard on the camera
+  "console-setup.service"
+)
+# static units cannot be disabled, only masked
+MASKED_UNITS=(
+  "alsa-restore.service"     # no audio
 )
 printf "%s\n" "${DISABLED_UNITS[@]}" > "${LOG_DIR}/disabled_units.txt"
+printf "masked: %s\n" "${MASKED_UNITS[@]}" >> "${LOG_DIR}/disabled_units.txt"
 for u in "${DISABLED_UNITS[@]}"; do
   if systemctl list-unit-files "$u" --no-legend | grep -q .; then
-    sudo systemctl disable "$u" || true
+    sudo systemctl disable --now "$u" || true
   fi
+done
+for u in "${MASKED_UNITS[@]}"; do
+  sudo systemctl mask --now "$u" || true
 done
 
 sudo systemctl daemon-reload
