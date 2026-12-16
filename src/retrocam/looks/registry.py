@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from datetime import datetime
 from pathlib import Path
 import numpy as np
@@ -19,10 +21,11 @@ from retrocam.looks.artifacts import (
     apply_vignette_and_flash,
 )
 from retrocam.looks.frames import apply_procedural_frame, draw_seven_segment_date_stamp
-from retrocam.looks.lut import CubeLut, apply_lut_pillow, load_cube_lut
+from retrocam.looks.lut import CubeLut, apply_lut_pillow, get_lut, load_cube_lut
 
 
 _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
+log = logging.getLogger("retrocam.looks.registry")
 _DEFAULT_LUTS_DIR = _DEFAULT_REPO_ROOT / "assets" / "luts"
 
 # Preview cache stores tiny RGBLUT or preview point curves so live view hits >=24fps
@@ -37,6 +40,24 @@ def _format_stamp_text(template: str, dt: datetime) -> str:
             fmt = template[start + 6 : end]
             return template[:start] + dt.strftime(fmt) + template[end + 1 :]
     return dt.strftime("%d.%m.%y")
+
+
+_MISSING_LOGGED: set[str] = set()
+
+
+def preset_lut(preset: PresetDefinition, luts_dir: Path | None = None) -> CubeLut | None:
+    """The preset's LUT: user ./luts, then bundled, then its fallback; None if none installed."""
+    if preset.lut is None:
+        return None
+    bundled = luts_dir or _DEFAULT_LUTS_DIR
+    lut = get_lut(preset.lut.file, bundled)
+    if lut is None and preset.lut.fallback:
+        lut = get_lut(preset.lut.fallback, bundled)
+    if lut is None and preset.lut.file not in _MISSING_LOGGED:
+        _MISSING_LOGGED.add(preset.lut.file)
+        level = log.info if preset.lut.optional else log.warning
+        level("LUT %s for preset %s not installed; using its procedural look only", preset.lut.file, preset.id)
+    return lut
 
 
 def apply_preset_pipeline(
@@ -68,11 +89,9 @@ def apply_preset_pipeline(
 
     if preset.id != "none" and s > 0.001:
         # 2. Optional 3D LUT blended by preset.lut.strength * user slider
-        if preset.lut is not None:
-            lut_path = lut_base / preset.lut.file
-            if lut_path.exists():
-                lut = load_cube_lut(lut_path)
-                work = apply_lut_pillow(work, lut, strength=preset.lut.strength * s)
+        lut = preset_lut(preset, lut_base)
+        if lut is not None and preset.lut is not None:
+            work = apply_lut_pillow(work, lut, strength=preset.lut.strength * s)
 
         # 3. Tone + color grade
         work = apply_tone_and_color_curve(work, preset, strength=s)
@@ -144,11 +163,10 @@ def _build_preview_lut768(
     s = max(0.0, min(1.0, float(strength)))
     lut_arr: np.ndarray | None = None
     lut_s = s
-    if preset.lut is not None:
-        lp = luts_dir / preset.lut.file
-        if lp.exists():
-            lut_arr = load_cube_lut(lp).table_np  # [b, g, r, 3]
-            lut_s = preset.lut.strength * s
+    lut_obj = preset_lut(preset, luts_dir)
+    if lut_obj is not None and preset.lut is not None:
+        lut_arr = lut_obj.table_np  # [b, g, r, 3]
+        lut_s = preset.lut.strength * s
 
     # Sample neutral ramp + subtle per-channel response from 3D LUT if present
     sz = lut_arr.shape[0] if lut_arr is not None else 0
@@ -227,6 +245,11 @@ def apply_preview_preset(
                 _PREVIEW_POINT_CACHE.clear()
             _PREVIEW_POINT_CACHE[key] = mat
         return np.asarray(im.convert("RGB", mat), dtype=np.uint8)
+
+    if preset.lut is not None and preset.lut.file.startswith("builtin:"):
+        lut_obj = preset_lut(preset, lut_dir)
+        if lut_obj is not None:
+            return np.asarray(apply_lut_pillow(im, lut_obj, strength=preset.lut.strength * eff_s), dtype=np.uint8)
 
     lut768 = _PREVIEW_POINT_CACHE.get(key)
     if not isinstance(lut768, list):

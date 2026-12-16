@@ -1,4 +1,9 @@
-"""3D LUT loader (.cube with numpy cache) + C Color3DLUT + NumPy trilinear reference."""
+"""3D LUT loading (.cube and HaldCLUT .png), lookup paths, Pillow apply, NumPy reference.
+
+LUTs are looked up first in the user folder `./luts` (files you fetched yourself,
+never committed; see tools/gmic_presets.py), then in the bundled `assets/luts`
+(CC BY-SA 4.0 only, see CREDITS.md). `builtin:<name>` LUTs are generated in code.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +22,14 @@ class CubeLut:
 
 
 _LUT_CACHE: dict[Path, CubeLut] = {}
+_BUILTIN_CACHE: dict[str, CubeLut] = {}
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+USER_LUTS_DIR = REPO_ROOT / "luts"
+BUNDLED_LUTS_DIR = REPO_ROOT / "assets" / "luts"
+LUT_EXTENSIONS = (".cube", ".png")
+# Pillow's Color3DLUT is fastest and lightest at small sizes; big Hald tables are resampled
+MAX_APPLY_SIZE = 33
 _PILLOW_LUT_FILTER_CACHE: dict[tuple[Path, int], ImageFilter.Color3DLUT] = {}
 
 
@@ -54,6 +67,115 @@ def load_cube_lut(path: Path) -> CubeLut:
     flat = tuple(float(v) for row in rows for v in row)
     lut = CubeLut(title=title, size=size, table_flat=flat, table_np=arr)
     _LUT_CACHE[resolved] = lut
+    return lut
+
+
+def _from_table(title: str, arr: np.ndarray) -> CubeLut:
+    arr = np.ascontiguousarray(arr, dtype=np.float32)
+    flat = tuple(float(v) for v in arr.reshape(-1))
+    return CubeLut(title=title, size=int(arr.shape[0]), table_flat=flat, table_np=arr)
+
+
+def resample_lut_table(table: np.ndarray, size: int) -> np.ndarray:
+    """Trilinear resample of a [b, g, r, 3] table to `size` points per axis."""
+    src = table.shape[0]
+    if src == size:
+        return table
+    pos = np.linspace(0.0, src - 1, size, dtype=np.float32)
+    i0 = np.clip(np.floor(pos).astype(np.int32), 0, src - 2)
+    f = pos - i0
+    out = table
+    # Separable: interpolate one axis at a time (axes 0=b, 1=g, 2=r)
+    for axis in range(3):
+        a = np.take(out, i0, axis=axis)
+        b = np.take(out, i0 + 1, axis=axis)
+        shape = [1, 1, 1, 1]
+        shape[axis] = size
+        w = f.reshape(shape)
+        out = a * (1.0 - w) + b * w
+    return out.astype(np.float32)
+
+
+def load_hald_lut(path: Path) -> CubeLut:
+    """Parse a HaldCLUT image (level L: L^3 x L^3 pixels, L^2 points per axis, red fastest)."""
+    resolved = path.resolve()
+    cached = _LUT_CACHE.get(resolved)
+    if cached is not None:
+        return cached
+    with Image.open(path) as im:
+        rgb = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+    side = rgb.shape[1]
+    level = int(round(side ** (1.0 / 3.0)))
+    if rgb.shape[0] != side or level ** 3 != side or level < 2:
+        raise ValueError(f"Not a HaldCLUT image {path}: {rgb.shape[1]}x{rgb.shape[0]}")
+    n = level * level
+    table = rgb.reshape(n, n, n, 3)  # pixel index = r + g*n + b*n*n -> [b, g, r]
+    if n > MAX_APPLY_SIZE:
+        table = resample_lut_table(table, MAX_APPLY_SIZE)
+    lut = _from_table(path.stem, table)
+    _LUT_CACHE[resolved] = lut
+    return lut
+
+
+def load_lut(path: Path) -> CubeLut:
+    """Load a .cube or HaldCLUT .png LUT (cached), resampled to at most MAX_APPLY_SIZE."""
+    if path.suffix.lower() == ".png":
+        return load_hald_lut(path)
+    lut = load_cube_lut(path)
+    if lut.size > MAX_APPLY_SIZE:
+        resolved = path.resolve()
+        lut = _from_table(lut.title, resample_lut_table(lut.table_np, MAX_APPLY_SIZE))
+        _LUT_CACHE[resolved] = lut
+    return lut
+
+
+def resolve_lut_path(name: str, bundled_dir: Path | None = None) -> Path | None:
+    """Find a LUT by file name: user ./luts first, then the bundled folder.
+
+    The extension is a preference, not a requirement: `pink_fade.cube` also
+    matches `pink_fade.png` (and the other way round).
+    """
+    stem = Path(name).stem
+    pref = Path(name).suffix.lower()
+    exts = [pref] + [e for e in LUT_EXTENSIONS if e != pref] if pref in LUT_EXTENSIONS else list(LUT_EXTENSIONS)
+    for folder in (USER_LUTS_DIR, bundled_dir or BUNDLED_LUTS_DIR):
+        for ext in exts:
+            cand = folder / f"{stem}{ext}"
+            if cand.is_file():
+                return cand
+    return None
+
+
+def get_lut(name: str, bundled_dir: Path | None = None) -> CubeLut | None:
+    """LUT by file name or `builtin:<name>`; None when the file is not installed."""
+    if name.startswith("builtin:"):
+        return builtin_lut(name.split(":", 1)[1])
+    path = resolve_lut_path(name, bundled_dir)
+    return load_lut(path) if path is not None else None
+
+
+def builtin_lut(name: str) -> CubeLut:
+    """LUTs generated in code (original RetroCam work, no third-party data)."""
+    cached = _BUILTIN_CACHE.get(name)
+    if cached is not None:
+        return cached
+    size = 17
+    c = np.linspace(0.0, 1.0, size, dtype=np.float32)
+    b, g, r = np.meshgrid(c, c, c, indexing="ij")
+    if name == "faux_ir":
+        # Colour-infrared emulation: foliage turns bright red/magenta (leaves reflect IR
+        # strongly), reds and oranges go warm yellow, skies stay blue. The mixing rows sum
+        # to 1 so greys stay grey; the foliage term only acts where green beats R and B.
+        veg = np.clip(g - np.maximum(r, b), 0.0, 1.0)
+        nr = np.clip(0.45 * r + 0.60 * g - 0.05 * b + 2.4 * veg, 0.0, 1.0)
+        ng = np.clip(0.50 * r + 0.35 * g + 0.15 * b - 0.6 * veg, 0.0, 1.0)
+        nb = np.clip(0.05 * r + 0.10 * g + 0.85 * b + 0.9 * veg, 0.0, 1.0)
+        arr = np.stack([nr, ng, nb], axis=-1)
+        arr = np.clip((arr - 0.5) * 1.12 + 0.5, 0.0, 1.0)
+    else:
+        raise KeyError(f"Unknown builtin LUT {name!r}")
+    lut = _from_table(f"builtin:{name}", arr)
+    _BUILTIN_CACHE[name] = lut
     return lut
 
 

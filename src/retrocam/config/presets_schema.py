@@ -16,6 +16,10 @@ class PresetLutConfig:
     name: str
     file: str
     strength: float = 1.0
+    # optional: the file is user-fetched (./luts) and may be missing; then `fallback`
+    # (a bundled file or builtin:<name>) is used, or the preset runs without a LUT
+    optional: bool = False
+    fallback: str | None = None
 
 
 @dataclass(frozen=True)
@@ -23,6 +27,8 @@ class PresetToneConfig:
     fade: float = 0.0
     highlight_rolloff: float = 0.0
     contrast: float = 0.0
+    # Optional master tone curve: (input, output) points in 0..1, applied to R, G and B
+    curve: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -121,6 +127,22 @@ def _rgb_triplet(val: Any, name: str) -> tuple[int, int, int]:
     return (int(val[0]), int(val[1]), int(val[2]))
 
 
+def _curve_points(val: Any, name: str) -> tuple[tuple[float, float], ...]:
+    if not val:
+        return ()
+    if not isinstance(val, list) or len(val) < 2:
+        raise PresetValidationError(f"{name} must be a list of at least two [in, out] points")
+    pts: list[tuple[float, float]] = []
+    for i, pt in enumerate(val):
+        if not isinstance(pt, list) or len(pt) != 2:
+            raise PresetValidationError(f"{name}[{i}] must be [in, out]")
+        pts.append((_clamp_f(pt[0], 0.0, 1.0, f"{name}[{i}].in"), _clamp_f(pt[1], 0.0, 1.0, f"{name}[{i}].out")))
+    xs = [p[0] for p in pts]
+    if any(b <= a for a, b in zip(xs, xs[1:])):
+        raise PresetValidationError(f"{name} inputs must increase strictly")
+    return tuple(pts)
+
+
 def validate_presets_dict(raw: dict[str, Any]) -> PresetsCatalogue:
     """Parse and validate config/presets.yaml into typed PresetDefinition entries."""
     if not isinstance(raw, dict):
@@ -160,6 +182,8 @@ def validate_presets_dict(raw: dict[str, Any]) -> PresetsCatalogue:
                 name=str(l["name"]),
                 file=str(l["file"]),
                 strength=_clamp_f(l.get("strength", 1.0), 0.0, 1.0, f"{pid}.lut.strength"),
+                optional=bool(l.get("optional", False)),
+                fallback=str(l["fallback"]) if l.get("fallback") else None,
             )
 
         t = item.get("tone") or {}
@@ -167,6 +191,7 @@ def validate_presets_dict(raw: dict[str, Any]) -> PresetsCatalogue:
             fade=_clamp_f(t.get("fade", 0.0), 0.0, 0.25, f"{pid}.tone.fade"),
             highlight_rolloff=_clamp_f(t.get("highlight_rolloff", 0.0), -0.5, 1.0, f"{pid}.tone.highlight_rolloff"),
             contrast=_clamp_f(t.get("contrast", 0.0), -0.6, 0.6, f"{pid}.tone.contrast"),
+            curve=_curve_points(t.get("curve"), f"{pid}.tone.curve"),
         )
 
         c = item.get("color") or {}

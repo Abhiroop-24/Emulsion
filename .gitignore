@@ -22,3 +22,9 @@ rclone.conf
 .env
 client_secret*.json
 *.apps.googleusercontent.com.json
+
+# User-fetched LUTs of unclear licence (tools/gmic_presets.py); never commit
+luts/*
+!luts/README.md
+# Pi-side A/B test output
+.noise_ab/

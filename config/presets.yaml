@@ -1,6 +1,11 @@
 # RetroCam Preset Library (Data-Driven)
-# UI uses only neutral labels; original upstream profile names are recorded in `lut.name` and CREDITS.md.
-# All LUTs referenced here come strictly from CC BY-SA 4.0 verified packs (Pat David / RawTherapee Collection).
+# Labels follow the film each look emulates; attribution for every LUT is in CREDITS.md.
+# lut.file is looked up in ./luts (user-fetched, see tools/gmic_presets.py) then assets/luts.
+# optional: true -> the file may be missing; fallback (bundled file or builtin:<name>) is used instead.
+# A preset = tone (fade, roll-off, contrast, optional curve points) + colour + LUT + artifact layers
+# (grain, vignette, bloom/halation, chemistry, light leak, dust) + frame + stamp. The strength slider
+# scales all of it; every photo stores its random seed in the sidecar.
+# Bundled LUTs are CC BY-SA 4.0 only (Pat David / RawTherapee collection).
 
 presets_meta:
   default_favorites:
@@ -14,6 +19,11 @@ presets_meta:
   pack_capacity: 8
 
 presets:
+
+  # =======================================================================
+  # NATURAL
+  # =======================================================================
+
   - id: none
     label: "Natural"
     short_label: "NATURAL"
@@ -21,12 +31,13 @@ presets:
     group_code: ""
     description: "Calibrated OV5647 sensor with natural tone response."
 
-  # =========================================================================
-  # GROUP A — INSTANT COLOUR (1–15)
-  # =========================================================================
+  # =======================================================================
+  # GROUP A - INSTANT COLOUR
+  # =======================================================================
+
   - id: instant600
-    label: "Instant 600"
-    short_label: "I-600"
+    label: "Px-680"
+    short_label: "PX-680"
     group: "A. Instant Colour"
     group_code: "A"
     description: "Balanced classic integral instant colour, gentle matte blacks, 1:1 white card."
@@ -45,8 +56,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: instant600_warm
-    label: "Instant 600 Warm"
-    short_label: "600 WARM"
+    label: "Px-680 Warm"
+    short_label: "680 WARM"
     group: "A. Instant Colour"
     group_code: "A"
     description: "Golden honey warmth, faded shadows, soft edge glow, cream instant border."
@@ -65,8 +76,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: instant600_cold
-    label: "Instant 600 Cold"
-    short_label: "600 COLD"
+    label: "Px-680 Cold"
+    short_label: "680 COLD"
     group: "A. Instant Colour"
     group_code: "A"
     description: "Cool cyan-cast integral print with crisp shadow chemistry."
@@ -85,8 +96,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: instant_sx_dream
-    label: "Instant SX Dream"
-    short_label: "SX DREAM"
+    label: "Px-70"
+    short_label: "PX-70"
     group: "A. Instant Colour"
     group_code: "A"
     description: "Soft pastel dreamscape, dreamy bloom, gentle highlight softness."
@@ -106,8 +117,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: instant_sx_warm
-    label: "Instant SX Warm"
-    short_label: "SX WARM"
+    label: "Px-70 Warm"
+    short_label: "70 WARM"
     group: "A. Instant Colour"
     group_code: "A"
     description: "Sun-kissed pastel SX print with aged card feel."
@@ -127,8 +138,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: instant_sx_cold
-    label: "Instant SX Cold"
-    short_label: "SX COLD"
+    label: "Px-70 Cold"
+    short_label: "70 COLD"
     group: "A. Instant Colour"
     group_code: "A"
     description: "Nostalgic winter-toned SX film with soft highlight halo."
@@ -148,7 +159,7 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: time_zero_exp
-    label: "Time-Zero Expired"
+    label: "Time Zero Expired"
     short_label: "TZ EXP"
     group: "A. Instant Colour"
     group_code: "A"
@@ -168,6 +179,89 @@ presets:
     dust_scratches: 0.18
     frame: {style: square_classic, tint: aged}
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
+
+  - id: pack_669
+    label: "669"
+    short_label: "669"
+    group: "A. Instant Colour"
+    group_code: "A"
+    description: "Distinctive warm-green shadows and painterly peel-apart contrast."
+    pack_counter: true
+    developing_anim: true
+    lut: {pack: instant_pro, name: "Polaroid 669", file: "polaroid_669.cube", strength: 0.92}
+    tone: {fade: 0.08, highlight_rolloff: 0.28, contrast: 0.08}
+    color: {saturation: 0.95}
+    grain: {amount: 0.20, size: 1.6, mono: false}
+    vignette: 0.28
+    bloom: 0.16
+    chemistry: {edge_streak: 0.24, corner_blotch: 0.15, haze: 0.07, reticulation: 0.05}
+    light_leak: {chance: 0.15, strength: 0.25}
+    dust_scratches: 0.10
+    frame: {style: wide_landscape, tint: cream}
+    stamp: {type: caption, text: "{date:%d.%m.%y}"}
+
+  - id: pack_690
+    label: "690"
+    short_label: "690"
+    group: "A. Instant Colour"
+    group_code: "A"
+    description: "Vibrant high-saturation pro pack film with creamy highlights."
+    pack_counter: true
+    developing_anim: true
+    lut: {pack: instant_pro, name: "Polaroid 690", file: "polaroid_690.cube", strength: 0.92}
+    tone: {fade: 0.05, highlight_rolloff: 0.22, contrast: 0.06}
+    color: {saturation: 1.05}
+    grain: {amount: 0.16, size: 1.4, mono: false}
+    vignette: 0.22
+    bloom: 0.14
+    chemistry: {edge_streak: 0.14, corner_blotch: 0.08, haze: 0.04, reticulation: 0.0}
+    light_leak: {chance: 0.10, strength: 0.20}
+    dust_scratches: 0.06
+    frame: {style: wide_landscape, tint: white}
+    stamp: {type: caption, text: "{date:%d.%m.%y}"}
+
+  - id: peel_classic
+    label: "Fp-100c"
+    short_label: "FP-100C"
+    group: "A. Instant Colour"
+    group_code: "A"
+    description: "True-to-life natural skin tones and glossy pro pack contrast."
+    pack_counter: true
+    developing_anim: true
+    lut: {pack: instant_pro, name: "Fuji Fp-100c", file: "fuji_fp-100c.cube", strength: 0.90}
+    tone: {fade: 0.04, highlight_rolloff: 0.20, contrast: 0.05}
+    color: {saturation: 1.02}
+    grain: {amount: 0.12, size: 1.3, mono: false}
+    vignette: 0.18
+    bloom: 0.12
+    chemistry: {edge_streak: 0.10, corner_blotch: 0.05, haze: 0.03, reticulation: 0.0}
+    light_leak: {chance: 0.08, strength: 0.18}
+    dust_scratches: 0.04
+    frame: {style: mini_portrait, tint: white}
+    stamp: {type: caption, text: "{date:%d.%m.%y}"}
+
+  - id: instant_slide
+    label: "Polachrome"
+    short_label: "POLACHRM"
+    group: "A. Instant Colour"
+    group_code: "A"
+    description: "Micro-screened additive instant transparency look with subtle edge warmth."
+    pack_counter: true
+    developing_anim: true
+    lut: {pack: colorslide, name: "Polaroid Polachrome", file: "polaroid_polachrome.cube", strength: 0.92}
+    tone: {fade: 0.06, highlight_rolloff: 0.25, contrast: 0.12}
+    color: {saturation: 0.90}
+    grain: {amount: 0.24, size: 1.8, mono: false}
+    vignette: 0.26
+    bloom: 0.14
+    halation: 0.14
+    chemistry: {edge_streak: 0.08, corner_blotch: 0.06, haze: 0.04, reticulation: 0.08}
+    light_leak: {chance: 0.10, strength: 0.20}
+    dust_scratches: 0.10
+    frame: {style: square_classic, tint: black}
+    stamp: {type: caption, text: "{date:%d.%m.%y}"}
+
+  # --- extras (not in the core list) ---
 
   - id: time_zero_cold
     label: "Time-Zero Cold"
@@ -229,66 +323,6 @@ presets:
     frame: {style: mini_portrait, tint: white}
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
-  - id: pack_669
-    label: "Pack 669"
-    short_label: "PACK 669"
-    group: "A. Instant Colour"
-    group_code: "A"
-    description: "Distinctive warm-green shadows and painterly peel-apart contrast."
-    pack_counter: true
-    developing_anim: true
-    lut: {pack: instant_pro, name: "Polaroid 669", file: "polaroid_669.cube", strength: 0.92}
-    tone: {fade: 0.08, highlight_rolloff: 0.28, contrast: 0.08}
-    color: {saturation: 0.95}
-    grain: {amount: 0.20, size: 1.6, mono: false}
-    vignette: 0.28
-    bloom: 0.16
-    chemistry: {edge_streak: 0.24, corner_blotch: 0.15, haze: 0.07, reticulation: 0.05}
-    light_leak: {chance: 0.15, strength: 0.25}
-    dust_scratches: 0.10
-    frame: {style: wide_landscape, tint: cream}
-    stamp: {type: caption, text: "{date:%d.%m.%y}"}
-
-  - id: pack_690
-    label: "Pack 690"
-    short_label: "PACK 690"
-    group: "A. Instant Colour"
-    group_code: "A"
-    description: "Vibrant high-saturation pro pack film with creamy highlights."
-    pack_counter: true
-    developing_anim: true
-    lut: {pack: instant_pro, name: "Polaroid 690", file: "polaroid_690.cube", strength: 0.92}
-    tone: {fade: 0.05, highlight_rolloff: 0.22, contrast: 0.06}
-    color: {saturation: 1.05}
-    grain: {amount: 0.16, size: 1.4, mono: false}
-    vignette: 0.22
-    bloom: 0.14
-    chemistry: {edge_streak: 0.14, corner_blotch: 0.08, haze: 0.04, reticulation: 0.0}
-    light_leak: {chance: 0.10, strength: 0.20}
-    dust_scratches: 0.06
-    frame: {style: wide_landscape, tint: white}
-    stamp: {type: caption, text: "{date:%d.%m.%y}"}
-
-  - id: peel_classic
-    label: "Peel Classic"
-    short_label: "PEEL CLS"
-    group: "A. Instant Colour"
-    group_code: "A"
-    description: "True-to-life natural skin tones and glossy pro pack contrast."
-    pack_counter: true
-    developing_anim: true
-    lut: {pack: instant_pro, name: "Fuji Fp-100c", file: "fuji_fp-100c.cube", strength: 0.90}
-    tone: {fade: 0.04, highlight_rolloff: 0.20, contrast: 0.05}
-    color: {saturation: 1.02}
-    grain: {amount: 0.12, size: 1.3, mono: false}
-    vignette: 0.18
-    bloom: 0.12
-    chemistry: {edge_streak: 0.10, corner_blotch: 0.05, haze: 0.03, reticulation: 0.0}
-    light_leak: {chance: 0.08, strength: 0.18}
-    dust_scratches: 0.04
-    frame: {style: mini_portrait, tint: white}
-    stamp: {type: caption, text: "{date:%d.%m.%y}"}
-
   - id: peel_negative
     label: "Peel Negative"
     short_label: "PEEL NEG"
@@ -310,32 +344,12 @@ presets:
     frame: {style: wide_landscape, tint: black}
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
-  - id: instant_slide
-    label: "Instant Slide"
-    short_label: "INST SLD"
-    group: "A. Instant Colour"
-    group_code: "A"
-    description: "Micro-screened additive instant transparency look with subtle edge warmth."
-    pack_counter: true
-    developing_anim: true
-    lut: {pack: colorslide, name: "Polaroid Polachrome", file: "polaroid_polachrome.cube", strength: 0.92}
-    tone: {fade: 0.06, highlight_rolloff: 0.25, contrast: 0.12}
-    color: {saturation: 0.90}
-    grain: {amount: 0.24, size: 1.8, mono: false}
-    vignette: 0.26
-    bloom: 0.14
-    halation: 0.14
-    chemistry: {edge_streak: 0.08, corner_blotch: 0.06, haze: 0.04, reticulation: 0.08}
-    light_leak: {chance: 0.10, strength: 0.20}
-    dust_scratches: 0.10
-    frame: {style: square_classic, tint: black}
-    stamp: {type: caption, text: "{date:%d.%m.%y}"}
+  # =======================================================================
+  # GROUP B - INSTANT B&W
+  # =======================================================================
 
-  # =========================================================================
-  # GROUP B — INSTANT B&W (16–20)
-  # =========================================================================
   - id: peel_bw_665
-    label: "Peel B&W 665"
+    label: "B&W 665"
     short_label: "B&W 665"
     group: "B. Instant B&W"
     group_code: "B"
@@ -353,8 +367,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: mono_664
-    label: "Mono 664"
-    short_label: "MONO 664"
+    label: "B&W 664"
+    short_label: "B&W 664"
     group: "B. Instant B&W"
     group_code: "B"
     description: "Clean medium-speed B&W instant print, balanced greys."
@@ -370,8 +384,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: mono_667
-    label: "Mono 667"
-    short_label: "MONO 667"
+    label: "B&W 667"
+    short_label: "B&W 667"
     group: "B. Instant B&W"
     group_code: "B"
     description: "High-speed ISO 3000 style smooth monochrome with lifted shadows."
@@ -387,8 +401,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: mono_672
-    label: "Mono 672"
-    short_label: "MONO 672"
+    label: "B&W 672"
+    short_label: "B&W 672"
     group: "B. Instant B&W"
     group_code: "B"
     description: "Crisp ISO 400 instant silver gelatin contrast."
@@ -404,8 +418,8 @@ presets:
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: hi_iso_mono
-    label: "Hi-ISO Mono"
-    short_label: "HI-MONO"
+    label: "Fp-3000b"
+    short_label: "FP-3000B"
     group: "B. Instant B&W"
     group_code: "B"
     description: "Gritty night-street ultra-sensitive instant B&W with deep punch."
@@ -421,20 +435,19 @@ presets:
     frame: {style: wide_landscape, tint: black}
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
-  # =========================================================================
-  # GROUP C — EXPIRED / FADED (21–26)
-  # Note: Uncleared 'Others' external binaries dropped per license audit.
-  # Powered cleanly by CC BY-SA 4.0 base LUTs + original procedural fade/leak DSP.
-  # =========================================================================
+  # =======================================================================
+  # GROUP C - EXPIRED / FADED
+  # =======================================================================
+
   - id: expired_instant
-    label: "Expired Instant"
-    short_label: "EXP INST"
+    label: "Expired Polaroid"
+    short_label: "EXP POLA"
     group: "C. Expired / Faded"
     group_code: "C"
     description: "Milk-veiled expired instant film with heavy chemistry edges and light leak."
     pack_counter: true
     developing_anim: true
-    lut: {pack: instant_consumer, name: "Polaroid Time Zero Expired", file: "polaroid_time_zero_expired.cube", strength: 0.85}
+    lut: {pack: others, name: "Expired Polaroid", file: "expired_polaroid.png", optional: true, fallback: "polaroid_time_zero_expired.cube", strength: 0.85}
     tone: {fade: 0.15, highlight_rolloff: 0.40, contrast: -0.10}
     color: {shadow_tint: [-6, 8, 12], highlight_tint: [12, 6, -8], temperature: 0.06, saturation: 0.82}
     grain: {amount: 0.28, size: 2.0, mono: false}
@@ -447,6 +460,44 @@ presets:
     dust_scratches: 0.22
     frame: {style: square_classic, tint: aged}
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
+
+  - id: faded_analog
+    label: "Faded Analog"
+    short_label: "FADED"
+    group: "C. Expired / Faded"
+    group_code: "C"
+    description: "Gentle lifted blacks, nostalgic consumer print colors, warm halation glow."
+    lut: {pack: others, name: "Faded Analog", file: "faded_analog.png", optional: true, fallback: "agfa_vista_200.cube", strength: 0.72}
+    tone: {fade: 0.13, highlight_rolloff: 0.35, contrast: -0.08}
+    color: {saturation: 0.88}
+    grain: {amount: 0.20, size: 1.5, mono: false}
+    vignette: 0.24
+    bloom: 0.16
+    halation: 0.14
+    light_leak: {chance: 0.22, strength: 0.26}
+    dust_scratches: 0.10
+    frame: {style: none, tint: cream}
+    stamp: {type: none}
+
+  - id: pink_fade
+    label: "Pink Fade"
+    short_label: "PNK FADE"
+    group: "C. Expired / Faded"
+    group_code: "C"
+    description: "Dreamy rose-tinted vintage paper fade with soft highlight bloom."
+    lut: {pack: others, name: "Pink Fade", file: "pink_fade.png", optional: true, strength: 0.85}
+    tone: {fade: 0.13, highlight_rolloff: 0.38, contrast: -0.14}
+    color: {shadow_tint: [12, -2, 10], highlight_tint: [16, 4, 12], temperature: 0.05, saturation: 0.80}
+    grain: {amount: 0.18, size: 1.6, mono: false}
+    vignette: 0.22
+    bloom: 0.26
+    softness: 0.40
+    light_leak: {chance: 0.30, strength: 0.30}
+    dust_scratches: 0.08
+    frame: {style: mini_portrait, tint: cream}
+    stamp: {type: caption, text: "{date:%d.%m.%y}"}
+
+  # --- extras (not in the core list) ---
 
   - id: expired_fade
     label: "Expired Fade"
@@ -467,24 +518,6 @@ presets:
     frame: {style: mini_portrait, tint: aged}
     stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
-  - id: faded_analog
-    label: "Faded Analog"
-    short_label: "FADED ANL"
-    group: "C. Expired / Faded"
-    group_code: "C"
-    description: "Gentle lifted blacks, nostalgic consumer print colors, warm halation glow."
-    lut: {pack: negative_color, name: "Agfa Vista 200", file: "agfa_vista_200.cube", strength: 0.72}
-    tone: {fade: 0.13, highlight_rolloff: 0.35, contrast: -0.08}
-    color: {saturation: 0.88}
-    grain: {amount: 0.20, size: 1.5, mono: false}
-    vignette: 0.24
-    bloom: 0.16
-    halation: 0.14
-    light_leak: {chance: 0.22, strength: 0.26}
-    dust_scratches: 0.10
-    frame: {style: none, tint: cream}
-    stamp: {type: none}
-
   - id: faded_vivid
     label: "Faded Vivid"
     short_label: "FADED VIV"
@@ -501,23 +534,6 @@ presets:
     dust_scratches: 0.08
     frame: {style: none, tint: cream}
     stamp: {type: none}
-
-  - id: pink_fade
-    label: "Pink Fade"
-    short_label: "PNK FADE"
-    group: "C. Expired / Faded"
-    group_code: "C"
-    description: "Dreamy rose-tinted vintage paper fade with soft highlight bloom."
-    tone: {fade: 0.13, highlight_rolloff: 0.38, contrast: -0.14}
-    color: {shadow_tint: [12, -2, 10], highlight_tint: [16, 4, 12], temperature: 0.05, saturation: 0.80}
-    grain: {amount: 0.18, size: 1.6, mono: false}
-    vignette: 0.22
-    bloom: 0.26
-    softness: 0.40
-    light_leak: {chance: 0.30, strength: 0.30}
-    dust_scratches: 0.08
-    frame: {style: mini_portrait, tint: cream}
-    stamp: {type: caption, text: "{date:%d.%m.%y}"}
 
   - id: smooth_fade
     label: "Smooth Fade"
@@ -536,12 +552,13 @@ presets:
     frame: {style: none, tint: cream}
     stamp: {type: none}
 
-  # =========================================================================
-  # GROUP D — 35MM / B&W & COLOUR FILM (27–32)
-  # =========================================================================
+  # =======================================================================
+  # GROUP D - 35MM / FILM
+  # =======================================================================
+
   - id: classic_400
-    label: "Classic 400"
-    short_label: "CLSC 400"
+    label: "Tri-X 400"
+    short_label: "TRI-X"
     group: "D. 35mm / Film"
     group_code: "D"
     description: "Iconic 35mm press monochrome with rich grain and film sprocket option."
@@ -554,8 +571,8 @@ presets:
     stamp: {type: none}
 
   - id: fine_grain_400
-    label: "Fine Grain 400"
-    short_label: "FINE 400"
+    label: "T-Max 400"
+    short_label: "T-MAX"
     group: "D. 35mm / Film"
     group_code: "D"
     description: "Modern tabular-grain 400 B&W with clean shadow detail and smooth skies."
@@ -566,18 +583,24 @@ presets:
     frame: {style: sprocket_35mm, tint: black}
     stamp: {type: none}
 
-  - id: ortho_25
-    label: "Ortho 25"
-    short_label: "ORTHO 25"
+  - id: faux_infrared
+    label: "Faux Infrared"
+    short_label: "FAUX IR"
     group: "D. 35mm / Film"
     group_code: "D"
-    description: "Architectural high-acutance orthochromatic B&W with razor-fine tone."
-    lut: {pack: bw, name: "Rollei Ortho 25", file: "rollei_ortho_25.cube", strength: 1.0}
-    tone: {fade: 0.0, highlight_rolloff: 0.15, contrast: 0.12}
-    grain: {amount: 0.10, size: 1.0, mono: true}
-    vignette: 0.16
-    frame: {style: none, tint: black}
+    description: "Colour-infrared look: foliage turns red-magenta, skies stay deep blue, skin goes pale."
+    lut: {pack: others, name: "Faux Infrared", file: "faux_infrared.png", optional: true, fallback: "builtin:faux_ir", strength: 0.95}
+    tone: {fade: 0.03, highlight_rolloff: 0.30, contrast: 0.08, curve: [[0.0, 0.03], [0.25, 0.20], [0.75, 0.82], [1.0, 0.97]]}
+    color: {saturation: 1.10}
+    grain: {amount: 0.16, size: 1.5, mono: true}
+    vignette: 0.20
+    bloom: 0.18
+    halation: 0.16
+    dust_scratches: 0.04
+    frame: {style: none}
     stamp: {type: none}
+
+  # --- extras (not in the core list) ---
 
   - id: infrared_mono
     label: "Infrared Mono"
@@ -593,6 +616,19 @@ presets:
     halation: 0.22
     dust_scratches: 0.08
     frame: {style: sprocket_35mm, tint: black}
+    stamp: {type: none}
+
+  - id: ortho_25
+    label: "Ortho 25"
+    short_label: "ORTHO 25"
+    group: "D. 35mm / Film"
+    group_code: "D"
+    description: "Architectural high-acutance orthochromatic B&W with razor-fine tone."
+    lut: {pack: bw, name: "Rollei Ortho 25", file: "rollei_ortho_25.cube", strength: 1.0}
+    tone: {fade: 0.0, highlight_rolloff: 0.15, contrast: 0.12}
+    grain: {amount: 0.10, size: 1.0, mono: true}
+    vignette: 0.16
+    frame: {style: none, tint: black}
     stamp: {type: none}
 
   - id: warm_portrait_400
@@ -625,12 +661,13 @@ presets:
     frame: {style: none, tint: black}
     stamp: {type: none}
 
-  # =========================================================================
-  # GROUP E — PROCEDURAL ONLY (33–35, No LUT)
-  # =========================================================================
+  # =======================================================================
+  # GROUP E - DIGICAM & FLASH
+  # =======================================================================
+
   - id: digicam_2003
     label: "Digicam 2003"
-    short_label: "DIGI 03"
+    short_label: "DIGICAM"
     group: "E. Digicam & Flash"
     group_code: "E"
     description: "Oversaturated 2MP CCD vibe, cool shadows, blown highlights, purple fringe, LED date."
@@ -647,7 +684,7 @@ presets:
 
   - id: disposable_flash
     label: "Disposable Flash"
-    short_label: "FLASH"
+    short_label: "DISPOSBL"
     group: "E. Digicam & Flash"
     group_code: "E"
     description: "Direct flash bright center falloff, crushed edges, warm skin push, punchy grain."
@@ -664,7 +701,7 @@ presets:
 
   - id: y2k_compact
     label: "Y2K Compact"
-    short_label: "Y2K COMP"
+    short_label: "Y2K"
     group: "E. Digicam & Flash"
     group_code: "E"
     description: "Early-2000s pocket camera soft focus, gentle contrast, cool fluorescent whites."

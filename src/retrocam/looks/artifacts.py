@@ -12,6 +12,42 @@ from retrocam.config.presets_schema import PresetDefinition
 _VIGNETTE_CACHE: dict[tuple[int, int, int, int], np.ndarray] = {}
 
 
+def monotone_curve(points: tuple[tuple[float, float], ...]) -> list[float]:
+    """256-entry curve through `points` (Fritsch-Carlson monotone cubic: no overshoot)."""
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    n = len(xs)
+    d = [(ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) for i in range(n - 1)]
+    m = [d[0]] + [0.0 if d[i - 1] * d[i] <= 0 else (d[i - 1] + d[i]) / 2.0 for i in range(1, n - 1)] + [d[-1]]
+    for i in range(n - 1):
+        if d[i] == 0.0:
+            m[i] = m[i + 1] = 0.0
+        else:
+            a, b = m[i] / d[i], m[i + 1] / d[i]
+            h = a * a + b * b
+            if h > 9.0:
+                t = 3.0 / math.sqrt(h)
+                m[i], m[i + 1] = t * a * d[i], t * b * d[i]
+    out: list[float] = []
+    for k in range(256):
+        x = k / 255.0
+        if x <= xs[0]:
+            out.append(ys[0])
+            continue
+        if x >= xs[-1]:
+            out.append(ys[-1])
+            continue
+        i = max(j for j in range(n - 1) if xs[j] <= x)
+        hseg = xs[i + 1] - xs[i]
+        t = (x - xs[i]) / hseg
+        t2, t3 = t * t, t * t * t
+        out.append(
+            (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * hseg * m[i]
+            + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * hseg * m[i + 1]
+        )
+    return [max(0.0, min(1.0, v)) for v in out]
+
+
 def apply_tone_and_color_curve(img: Image.Image, preset: PresetDefinition, strength: float) -> Image.Image:
     """Single-pass 1D per-channel curve combining black fade, S-curve contrast, highlight rolloff, temp & tint."""
     s = max(0.0, min(1.0, float(strength)))
@@ -25,8 +61,10 @@ def apply_tone_and_color_curve(img: Image.Image, preset: PresetDefinition, stren
     sh_t = preset.color.shadow_tint
     hi_t = preset.color.highlight_tint
 
+    curve_pts = preset.tone.curve
     need_curve = (
-        abs(fade) > 1e-4
+        bool(curve_pts)
+        or abs(fade) > 1e-4
         or abs(rolloff) > 1e-4
         or abs(contrast) > 1e-4
         or abs(temp) > 1e-4
@@ -37,6 +75,7 @@ def apply_tone_and_color_curve(img: Image.Image, preset: PresetDefinition, stren
     if need_curve:
         # Temperature shifts R (+) and B (-) slightly
         ch_temp = (1.0 + 0.35 * temp, 1.0, 1.0 - 0.35 * temp)
+        master = monotone_curve(curve_pts) if curve_pts else None
         lut: list[int] = []
         floor = fade * 255.0
         for ch_idx in range(3):
@@ -45,6 +84,8 @@ def apply_tone_and_color_curve(img: Image.Image, preset: PresetDefinition, stren
             tm = ch_temp[ch_idx]
             for i in range(256):
                 x = i / 255.0
+                if master is not None:
+                    x = x + (master[i] - x) * s
                 # Smooth S-curve via sinusoidal blend
                 if abs(contrast) > 1e-4:
                     sc = x - contrast * 0.22 * math.sin(2.0 * math.pi * x)
