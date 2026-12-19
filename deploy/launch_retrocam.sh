@@ -17,8 +17,11 @@ mkdir -p "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}"
 rm -f "${XDG_RUNTIME_DIR}"/wayland-*
 
-# Detect SPI framebuffer mode in config if enabled later (M7)
-if grep -qE '^\s*display_backend:\s*"?spi_fb"?' "${REPO_DIR}/config/app.yaml"; then
+# display: "spi" -> the Waveshare 3.5" LCD only: draw straight into its framebuffer,
+# no compositor (cage) and no SDL window. "hdmi" and "both" go through cage below.
+if grep -qE '^\s*display:\s*"?spi"?(\s|#|$)' "${REPO_DIR}/config/app.yaml" \
+   || grep -qE '^\s*display_backend:\s*"?spi_fb"?' "${REPO_DIR}/config/app.yaml"; then
+  export SDL_VIDEODRIVER="dummy"
   exec /usr/bin/python3 -m retrocam.main --config "${REPO_DIR}/config"
 fi
 

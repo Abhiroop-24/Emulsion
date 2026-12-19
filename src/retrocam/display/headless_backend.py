@@ -38,11 +38,16 @@ class HeadlessDisplayBackend:
         if self.output_dir is not None:
             self.save_pair(self.output_dir, f"frame_{self.frame_count:04d}")
 
-    def save_pair(self, out_dir: Path, prefix: str) -> tuple[Path, Path]:
+    def save_pair(self, out_dir: Path, prefix: str) -> tuple[Path, ...]:
         if self.last_surface is None:
             raise RuntimeError("No frame presented yet")
         out_dir.mkdir(parents=True, exist_ok=True)
         raw = pygame.image.tostring(self.last_surface, "RGB")
+        w, h = self.last_surface.get_size()
+        if w * 3 != h * 4:  # e.g. the 480x320 SPI canvas: save it at its native size only
+            p = out_dir / f"{prefix}_{w}x{h}.png"
+            Image.frombytes("RGB", (w, h), raw).save(p, format="PNG")
+            return (p,)
         img640 = Image.frombytes("RGB", self.last_surface.get_size(), raw)
         if img640.size != (640, 480):
             img640 = img640.resize((640, 480), Image.Resampling.BILINEAR)

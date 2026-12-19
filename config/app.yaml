@@ -4,7 +4,8 @@ app:
   logical_width: 640
   logical_height: 480
   target_fps: 30
-  display_backend: "sdl"   # "sdl" | "headless" | "spi_fb"
+  display_backend: "sdl"   # "sdl" | "headless" (HDMI path; see display below)
+  display: "spi"           # "hdmi" | "spi" (Waveshare 3.5" LCD) | "both" (HDMI window + SPI mirror)
   fullscreen: true
   hide_cursor: false       # mouse visible on HDMI; hidden in touch mode later
   theme_mode: "dark"       # "dark" | "light" monochrome UI theme
@@ -26,6 +27,16 @@ defaults:
   date_stamp: false
   self_timer_sec: 0        # 0 | 2 | 10
   burst_count: 1           # 1..5
+
+spi:                       # Waveshare 3.5" RPi LCD (A): ILI9486 480x320 + ADS7846 touch
+  width: 480
+  height: 320
+  fb_device: "auto"        # "auto" finds the fbtft framebuffer (fb_ili9486)
+  sw_rotate: 0             # rotation is done by the overlay (dtoverlay=waveshare35a,rotate=90)
+  touch_enabled: true
+  touch_device: "auto"     # "auto" finds "ADS7846 Touchscreen"
+  # raw ADS7846 -> screen pixels: x = a*rx + b*ry + c, y = d*rx + e*ry + f  (tools/touch_calibrate.py --write)
+  touch_matrix: [-0.128264, -0.000992594, 509.562, -0.000610446, 0.0850381, -15.9379]
 
 phone:
   enabled: true            # phone gallery: Settings -> Phone gallery shows a QR code to scan

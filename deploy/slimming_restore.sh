@@ -22,6 +22,11 @@ for u in glamor-test.service rp1-test.service accounts-daemon.service wayvnc-con
   fi
 done
 
+# Waveshare 3.5" SPI LCD overlay (deploy/spi_lcd_apply.sh), if it was installed
+if grep -q '^dtoverlay=waveshare35a' /boot/firmware/config.txt 2>/dev/null; then
+  bash "$(dirname "$0")/spi_lcd_restore.sh"
+fi
+
 sudo systemctl daemon-reload
 sudo systemctl restart systemd-journald
 echo "=== Restored! Reboot to return to stock LightDM desktop ==="

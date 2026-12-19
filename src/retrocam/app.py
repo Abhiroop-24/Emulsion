@@ -40,6 +40,8 @@ from retrocam.ui import (
     UiState,
 )
 
+from retrocam.ui.screens_compact import make_renderer  # noqa: E402
+
 log = logging.getLogger("retrocam.app")
 
 PreviewLookFn = Callable[[np.ndarray, str, float], np.ndarray]
@@ -114,7 +116,7 @@ class RetroCamApp:
             mild_sharpen=cfg.camera.still.mild_sharpen,
             flash_mode=flash.mode if flash is not None and flash.fitted else "none",
         )
-        self.renderer = UiRenderer(cfg)
+        self.renderer = make_renderer(cfg, display.logical_size)
         self._rng = random.SystemRandom()
         self._last_click_pos: tuple[int, int] | None = None
         self._hitboxes: list[HitBox] = []
@@ -371,6 +373,9 @@ class RetroCamApp:
                 frac = (self._last_click_pos[0] - slider_rect.x) / float(slider_rect.width)
                 snapped = round(max(0.0, min(1.0, frac)) * 20.0) / 20.0
                 self.state.look_strength = snapped
+        elif action == "preset_strength_adj":
+            step = float(payload)
+            self.state.look_strength = round(max(0.0, min(1.0, self.state.look_strength + step)) * 20.0) / 20.0
         elif action == "open_full_menu":
             self.state.transition(AppScreen.FULL_MENU)
         elif action == "open_settings":

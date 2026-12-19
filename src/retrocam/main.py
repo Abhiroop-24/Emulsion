@@ -22,9 +22,15 @@ import pygame
 from retrocam.app import RetroCamApp
 from retrocam.camera import FakeCameraBackend, Picamera2Backend
 from retrocam.config import ConfigValidationError, load_config
-from retrocam.display import HeadlessDisplayBackend, SdlDisplayBackend, SpiFramebufferStub
+from retrocam.display import (
+    HeadlessDisplayBackend,
+    MirrorDisplayBackend,
+    SdlDisplayBackend,
+    SpiFramebufferBackend,
+    SpiFramebufferStub,
+)
 from retrocam.flash import FlashController, install_flash_safety, make_driver
-from retrocam.input import FakeInputSource, SdlInputSource
+from retrocam.input import CompositeInputSource, FakeInputSource, SdlInputSource
 from retrocam.logging_setup import setup_logging
 from retrocam.pipeline import CaptureJob, ProcessingWorker
 from retrocam.storage import StorageDB, StorageManager, allocate_photo_paths
@@ -32,7 +38,45 @@ from retrocam.system import SystemMonitor, is_nocam_flagged, sync_from_rtc_if_pr
 from retrocam.ui import AppScreen
 
 
-def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
+def display_mode(cfg, args) -> str:
+    """hdmi | spi | both, from --display, the legacy spi_fb backend name, or app.display."""
+    if getattr(args, "display", None):
+        return args.display
+    if cfg.app.display_backend == "spi_fb":
+        return "spi"
+    return cfg.app.display
+
+
+def build_display_and_input(cfg, args):
+    """Display backend + input source for the configured screen(s). Returns (display, input, touch)."""
+    mode = display_mode(cfg, args)
+    if args.spi_stub:
+        return SpiFramebufferStub(logical_size=(640, 480)), FakeInputSource(), None
+    hdmi_size = (cfg.app.logical_width, cfg.app.logical_height)
+    size = (cfg.spi.width, cfg.spi.height) if mode in ("spi", "both") else hdmi_size
+    touch = None
+    if mode in ("spi", "both") and cfg.spi.touch_enabled:
+        from retrocam.input.evdev_touch import EvdevTouchSource
+
+        touch = EvdevTouchSource(cfg.spi.touch_matrix, size, cfg.spi.touch_device)
+    if mode == "spi":
+        display = SpiFramebufferBackend(size, cfg.spi.fb_device, cfg.spi.sw_rotate)
+        return display, CompositeInputSource(touch), touch
+    sdl = SdlDisplayBackend(
+        logical_size=size,
+        fullscreen=False if args.windowed else cfg.app.fullscreen,
+        hide_cursor=cfg.app.hide_cursor,
+        title=cfg.app.name,
+        prefer_kms=args.kms,
+    )
+    inp = SdlInputSource(logical_size=size)
+    if mode == "both":
+        mirror = SpiFramebufferBackend(size, cfg.spi.fb_device, cfg.spi.sw_rotate, own_display=False)
+        return MirrorDisplayBackend(sdl, mirror), CompositeInputSource(inp, touch), touch
+    return sdl, inp, None
+
+
+def render_headless_screenshots(config_dir: Path, out_dir: Path, size: tuple[int, int] = (640, 480)) -> list[Path]:
     """Render all key RetroCam screens at 640x480 and 320x240 using test fixtures."""
     cfg = load_config(config_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -40,7 +84,7 @@ def render_headless_screenshots(config_dir: Path, out_dir: Path) -> list[Path]:
     db = StorageDB(tmp_db_dir / "retrocam.db")
     mgr = StorageManager(db, tmp_db_dir / "DCIM", tmp_db_dir / "thumbs")
     cam = FakeCameraBackend(preview_size=(640, 480), still_size=(640, 480))
-    disp = HeadlessDisplayBackend(logical_size=(640, 480))
+    disp = HeadlessDisplayBackend(logical_size=size)
     inp = FakeInputSource()
     worker = ProcessingWorker(cfg, db)
     preview_fn = None
@@ -219,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--windowed", action="store_true")
     parser.add_argument("--kms", action="store_true")
     parser.add_argument("--spi-stub", action="store_true")
+    parser.add_argument("--display", choices=("hdmi", "spi", "both"), default=None,
+                        help="override app.display from config/app.yaml")
     parser.add_argument("--ignore-nocam", action="store_true")
     parser.add_argument("--duration", type=float, default=None)
     args = parser.parse_args(argv)
@@ -230,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.headless_screenshots is not None:
-        files = render_headless_screenshots(args.config, args.headless_screenshots)
+        size = (cfg.spi.width, cfg.spi.height) if display_mode(cfg, args) in ("spi", "both") else (640, 480)
+        files = render_headless_screenshots(args.config, args.headless_screenshots, size)
         print(f"Generated {len(files)} screenshots in {args.headless_screenshots}")
         return 0
 
@@ -244,18 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     db = StorageDB(cfg.app.data_dir / "retrocam.db")
     mgr = StorageManager(db, cfg.app.dcim_dir, cfg.app.data_dir / "thumbs")
     camera = FakeCameraBackend() if args.fake_camera else Picamera2Backend(cfg.camera)
-    if args.spi_stub or cfg.app.display_backend == "spi_fb":
-        display = SpiFramebufferStub(logical_size=(cfg.app.logical_width, cfg.app.logical_height))
-        inp = FakeInputSource()
-    else:
-        display = SdlDisplayBackend(
-            logical_size=(cfg.app.logical_width, cfg.app.logical_height),
-            fullscreen=False if args.windowed else cfg.app.fullscreen,
-            hide_cursor=cfg.app.hide_cursor,
-            title=cfg.app.name,
-            prefer_kms=args.kms,
-        )
-        inp = SdlInputSource(logical_size=(cfg.app.logical_width, cfg.app.logical_height))
+    display, inp, touch = build_display_and_input(cfg, args)
 
     # Flash first: whatever state a crash left it in, it is forced off here
     flash = FlashController(cfg.flash, make_driver(cfg.flash, cfg.app.data_dir))
@@ -320,7 +356,13 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, lambda _s, _f: app.request_shutter())
     log.info("Starting RetroCam v%s flash=%s", cfg.app.version, flash.driver.name)
-    app.run(max_seconds=args.duration)
+    if touch is not None:
+        touch.start()
+    try:
+        app.run(max_seconds=args.duration)
+    finally:
+        if touch is not None:
+            touch.stop()
     return 0
 
 

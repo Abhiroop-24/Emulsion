@@ -28,6 +28,11 @@ class AppSettings:
     dcim_dir: Path
     log_dir: Path
     nocam_flag_path: Path
+    display: str = "hdmi"  # "hdmi" | "spi" | "both" (both = HDMI window + SPI mirror)
+
+    @property
+    def uses_spi(self) -> bool:
+        return self.display in ("spi", "both")
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,24 @@ class PhoneSettings:
     port: int = 8080
     allow_delete: bool = True
     remote_shutter: bool = True
+
+
+# Identity: raw touch coordinates == screen pixels (uncalibrated)
+_IDENTITY_TOUCH = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+
+@dataclass(frozen=True)
+class SpiDisplaySettings:
+    """Waveshare 3.5" (A) SPI panel (ILI9486 + ADS7846 touch), used when app.display is spi/both."""
+
+    width: int = 480
+    height: int = 320
+    fb_device: str = "auto"          # "auto" = the fbtft framebuffer (name fb_*)
+    sw_rotate: int = 0               # extra software rotation; prefer the overlay's rotate=
+    touch_enabled: bool = True
+    touch_device: str = "auto"       # "auto" = the evdev device named "ADS7846 Touchscreen"
+    # screen_x = a*raw_x + b*raw_y + c ; screen_y = d*raw_x + e*raw_y + f (tools/touch_calibrate.py)
+    touch_matrix: tuple[float, float, float, float, float, float] = _IDENTITY_TOUCH
 
 
 @dataclass(frozen=True)
@@ -210,6 +233,39 @@ class RetroCamConfig:
     presets: PresetsCatalogue
     flash: FlashSettings = field(default_factory=FlashSettings)
     phone: PhoneSettings = field(default_factory=PhoneSettings)
+    spi: SpiDisplaySettings = field(default_factory=SpiDisplaySettings)
+
+    @property
+    def canvas_size(self) -> tuple[int, int]:
+        """UI canvas: 480x320 whenever the SPI panel is in use, else the 4:3 HDMI canvas."""
+        if self.app.uses_spi:
+            return (self.spi.width, self.spi.height)
+        return (self.app.logical_width, self.app.logical_height)
+
+
+def _parse_spi_settings(raw: Any) -> SpiDisplaySettings:
+    sec = raw or {}
+    if not isinstance(sec, dict):
+        raise ConfigValidationError("spi must be a mapping")
+    d = SpiDisplaySettings()
+    matrix = sec.get("touch_matrix", list(d.touch_matrix))
+    if (
+        not isinstance(matrix, (list, tuple)) or len(matrix) != 6
+        or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in matrix)
+    ):
+        raise ConfigValidationError("spi.touch_matrix must be a list of 6 numbers")
+    rot = sec.get("sw_rotate", d.sw_rotate)
+    if rot not in (0, 90, 180, 270):
+        raise ConfigValidationError("spi.sw_rotate must be 0, 90, 180 or 270")
+    return SpiDisplaySettings(
+        width=_require_int({"width": sec.get("width", d.width)}, "width", 160, 1920, "spi"),
+        height=_require_int({"height": sec.get("height", d.height)}, "height", 120, 1440, "spi"),
+        fb_device=str(sec.get("fb_device", d.fb_device)),
+        sw_rotate=int(rot),
+        touch_enabled=bool(sec.get("touch_enabled", d.touch_enabled)),
+        touch_device=str(sec.get("touch_device", d.touch_device)),
+        touch_matrix=tuple(float(v) for v in matrix),  # type: ignore[arg-type]
+    )
 
 
 def _require_dict(obj: Any, ctx: str) -> dict[str, Any]:
@@ -359,6 +415,7 @@ def validate_config_dicts(
         dcim_dir=Path(_require_str(app_sec, "dcim_dir", "app")),
         log_dir=Path(_require_str(app_sec, "log_dir", "app")),
         nocam_flag_path=Path(_require_str(app_sec, "nocam_flag_path", "app")),
+        display=_require_str({"display": app_sec.get("display", "hdmi")}, "display", "app", ("hdmi", "spi", "both")),
     )
     if app_settings.logical_width * 3 != app_settings.logical_height * 4:
         raise ConfigValidationError("app logical canvas must maintain strict 4:3 aspect ratio")
@@ -543,4 +600,5 @@ def validate_config_dicts(
         presets=presets_cat,
         flash=parse_flash_settings(flash_raw),
         phone=phone_settings,
+        spi=_parse_spi_settings(app_raw.get("spi")),
     )
