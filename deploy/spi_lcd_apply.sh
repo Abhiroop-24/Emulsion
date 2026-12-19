@@ -6,7 +6,7 @@
 set -euo pipefail
 
 CONFIG=/boot/firmware/config.txt
-OVERLAY_LINE='dtoverlay=waveshare35a,rotate=90'   # 16 MHz default; speed=62500000,fps=60 gave ~22 fps (see docs/SPI_LCD.md)
+OVERLAY_LINE='dtoverlay=waveshare35a,rotate=90,speed=32000000,fps=60'   # ~12 fps; 62.5 MHz turns the panel white (docs/SPI_LCD.md)
 DTBO_SHA256=4e879f464dd97387282e68de9ab66b9cc85627fb0b02618ca44cc0a94644ee7d
 
 TS="$(date +%Y%m%d-%H%M%S)"

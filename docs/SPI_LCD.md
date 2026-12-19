@@ -43,23 +43,25 @@ Tap and hold 5 crosses (4 corners + centre), then 4 check crosses. The affine ma
 
 ## Layout (480x320)
 
-Live view 4:3 at full height (427x320, left). Right strip (53 px): mode, look, shutter, flash
-(self-timer when no flash is fitted), gallery; each ≥ 60 px tall and inverted while pressed.
-Readouts are thin text on the preview edges; tap the top-left icon for Quick settings, the
-bottom readouts for manual exposure, the top-right status for Settings. No sliders: − / + only.
+The HDMI layout, re-spaced for a resistive screen: the 4:3 live view at full height (428x320,
+centred, black side bars so the framing is exact), a chip bar along the top (mode, look, zoom,
+self-timer, flash, status, settings; 34 px chips, 46 px tap zones) and a 64 px deck along the bottom
+(ISO / SHUTTER / EV / WB, histogram, and 52 px Quick, Looks and gallery keys). The shutter floats on
+the right edge, centred, with a 96x168 px tap zone. Menus, Looks, gallery and settings use the HDMI
+designs. The theme toggle is under Settings → Appearance. No sliders: every value has − / + buttons.
 
 ## Speed
 
-Measured live view on the panel (full frames; only changed rows are sent, so still screens cost nothing):
+Measured live view on the panel (only changed rows are sent, so still screens cost nothing):
 
-| overlay params | SPI clock | panel fps |
-|---|---|---|
-| default | 16 MHz | 5–6 |
-| `speed=62500000,fps=60` | 62.5 MHz | ~22 (CPU 45 °C after 10 min, no throttling) |
+| overlay params | SPI clock | panel fps | result |
+|---|---|---|---|
+| default | 16 MHz | 5–6 | stable |
+| `speed=32000000,fps=60` | 32 MHz | ~12 | stable (in use) |
+| `speed=62500000,fps=60` | 62.5 MHz | ~20–22 | panel turns white (twice) |
 
-The panel once went white at 62.5 MHz, but it was also not seated properly on the header at the
-time; retest 62.5 / 50 / 41.7 MHz before raising the clock for good. The Pi's core clock is 500 MHz,
-so the SPI clocks it can actually run are 500 / even divider: 62.5, 50, 41.7, 31.25 MHz.
+28–35 MHz is the usual safe range for this panel. The Pi's core clock is 500 MHz, so the SPI clocks it
+can run are 500 / even divider: 62.5, 50, 41.7, 31.25 MHz; 41.7 MHz has not been tried.
 
 ## Notes
 

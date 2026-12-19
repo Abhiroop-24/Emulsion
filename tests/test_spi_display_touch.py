@@ -158,7 +158,7 @@ def test_compact_layout_renders_every_screen_with_big_targets(pg) -> None:
             # the HDMI live layout: top chips + bottom deck, nothing tappable over the frame's middle
             assert {hb.action for hb in hits} >= {
                 "shutter", "open_mode", "open_presets", "open_gallery", "open_quick", "open_settings",
-                "open_manual_dial", "cycle_timer", "cycle_zoom", "toggle_theme"}
+                "open_manual_dial", "cycle_timer", "cycle_zoom"}
             assert all(hb.rect.height >= 40 for hb in hits)
             centre = pygame.Rect(110, 60, 260, 180)
             assert not any(hb.rect.colliderect(centre) for hb in hits)

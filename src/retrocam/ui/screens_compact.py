@@ -5,9 +5,9 @@ Same monochrome design and drawing helpers as the 640x480 HDMI screens in
 resistive touch screen:
 
 * The live view keeps the HDMI layout: the 4:3 frame at full height (428x320, centred),
-  the chip bar along the top (mode, look, zoom, timer, flash, status, theme, settings)
-  and the deck along the bottom (ISO / SHUTTER / EV / WB, histogram, Quick, Looks,
-  gallery, shutter). Hit zones are at least 40 px tall; buttons invert while pressed.
+  the chip bar along the top (mode, look, zoom, timer, flash, status, settings), the deck
+  along the bottom (ISO / SHUTTER / EV / WB, histogram, Quick, Looks, gallery) and the
+  shutter floating on the right edge. Hit zones are at least 46 px; buttons invert while pressed.
 * Menus, Looks, gallery and settings use the HDMI designs re-spaced for 480x320.
 * No drag sliders anywhere: every value has tap - / + buttons.
 """
@@ -34,6 +34,10 @@ from retrocam.ui.screens import (
 )
 from retrocam.ui.state import AppScreen, METERING_LABELS, PRESET_GROUPS, UiState
 from retrocam.ui.theme import (
+    _MONO_BOLD,
+    _SANS_BOLD,
+    _SANS_MED,
+    _SANS_REG,
     R_LG,
     R_MD,
     R_SM,
@@ -59,11 +63,28 @@ from retrocam.ui.theme import (
 )
 
 W, H = 480, 320
+TOP_H = 46                                 # live view: top chip bar hit height
+DECK_H = 64                                # live view: bottom deck height
 PV = pygame.Rect(26, 0, 428, 320)         # 4:3 live view, full height, centred (26 px black side bars)
 HDR = 44                                  # header height on full screens
 M = 8                                     # outer margin
 BTN = 40                                  # header button size (touch target)
-CARD_THUMB = (112, 84)
+CARD_THUMB = (112, 74)
+
+
+class CompactFonts(ThemeFonts):
+    """The HDMI type scale with the smallest sizes bumped: a 3.5" panel is ~165 ppi."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.micro = self._load(_SANS_BOLD, 11, bold=True)
+        self.caption = self._load(_SANS_REG, 13, bold=False)
+        self.badge = self._load(_SANS_BOLD, 13, bold=True)
+        self.body = self._load(_SANS_MED, 15, bold=False)
+        self.body_bold = self._load(_SANS_BOLD, 15, bold=True)
+        self.card_title = self._load(_SANS_BOLD, 14, bold=True)
+        self.card_title_sm = self._load(_SANS_BOLD, 13, bold=True)
+        self.readout = self._load(_MONO_BOLD, 17, bold=True)
 
 
 class CompactUiRenderer(UiRenderer):
@@ -72,6 +93,11 @@ class CompactUiRenderer(UiRenderer):
     canvas_size = (W, H)
 
     # ------------------------------------------------------------------ shared pieces
+
+    def _ensure_fonts(self) -> ThemeFonts:  # type: ignore[override]
+        if self.fonts is None:
+            self.fonts = CompactFonts()
+        return self.fonts
 
     def _pressed(self, rect: pygame.Rect, state: UiState) -> bool:
         return self._hover(rect, state)
@@ -207,138 +233,167 @@ class CompactUiRenderer(UiRenderer):
         if self._has_frame:
             gc = (235, 235, 235)
             l, r = PV.x + 14, PV.right - 14
-            for cx, cy, dx, dy in ((l, 48, 14, 14), (r, 48, -14, 14), (l, 254, 14, -14), (r, 254, -14, -14)):
+            for cx, cy, dx, dy in ((l, TOP_H + 10, 14, 14), (r, TOP_H + 10, -14, 14), (l, H - DECK_H - 14, 14, -14),
+                                   (r, H - DECK_H - 14, -14, -14)):
                 pygame.draw.line(canvas, gc, (cx, cy), (cx + dx, cy), 1)
                 pygame.draw.line(canvas, gc, (cx, cy), (cx, cy + dy), 1)
             pygame.draw.line(canvas, gc, (W // 2 - 6, 152), (W // 2 + 6, 152), 1)
             pygame.draw.line(canvas, gc, (W // 2, 146), (W // 2, 158), 1)
 
-        # ---- top bar (chips are 28 px; each hit zone is 40 px tall)
+        # ---- top bar: chips sized to their text; each hit zone is 40 px tall
         if pal.mode == "dark":
-            draw_vgradient(canvas, pygame.Rect(0, 0, W, 44), shade, 150, 0)
-        cy, ch = 5, 30
+            draw_vgradient(canvas, pygame.Rect(0, 0, W, 54), shade, 170, 0)
+        cy, ch = 6, 34
         preset = self._preset_def(state.look_id)
+        f = fonts.badge
+
+        def chip_w(label, icon, cap=999):
+            return min(cap, text_width(f, label) + 26 + (20 if icon else 0))
 
         def chip(x, w, label, action, *, icon=None, active=False, payload=None):
             rect = pygame.Rect(x, cy, w, ch)
-            self._chip(canvas, fonts, pal, state, rect, label, icon=icon,
+            self._chip(canvas, fonts, pal, state, rect, label, icon=icon, font=f,
                        active=active or self._pressed(rect.inflate(4, 10), state))
             if action:
-                hits.append(HitBox(pygame.Rect(x - 2, 0, w + 4, 40), action, payload))
-            return rect
+                hits.append(HitBox(pygame.Rect(x - 2, 0, w + 4, TOP_H), action, payload))
+            return rect.right + 6
 
+        r_set = pygame.Rect(W - 6 - 38, cy, 38, ch)
+        mode_lbl = _scene_label(state).upper()
+        timer_lbl = f"{state.timer_sec}s" if state.timer_sec > 0 else "Off"
         x = 6
-        x = chip(x, 60, _scene_label(state).upper(), "open_mode", active=state.mode != "auto").right + 4
-        x = chip(x, 90, preset.short_label, "open_presets", icon="presets", active=preset.id != "none").right + 4
-        x = chip(x, 38, f"{state.zoom:.0f}×", "cycle_zoom", active=state.zoom > 1.01).right + 4
-        x = chip(x, 62, f"{state.timer_sec}s" if state.timer_sec > 0 else "Off", "cycle_timer", icon="timer",
-                 active=state.timer_sec > 0).right + 4
+        x = chip(x, chip_w(mode_lbl, None, 96), mode_lbl, "open_mode", active=state.mode != "auto")
+        x = chip(x, chip_w(preset.short_label, "presets", 130), preset.short_label, "open_presets", icon="presets",
+                 active=preset.id != "none")
+        x = chip(x, chip_w(f"{state.zoom:.0f}×", None), f"{state.zoom:.0f}×", "cycle_zoom", active=state.zoom > 1.01)
+        x = chip(x, chip_w(timer_lbl, "timer"), timer_lbl, "cycle_timer", icon="timer", active=state.timer_sec > 0)
         if state.flash_mode != "none":
             if state.flash_status == "cooling" and state.flash_ready_in > 0.05:
                 fl = f"{int(state.flash_ready_in) + 1}s"
             else:
                 fl = state.flash_mode.capitalize()
-            x = chip(x, 56, fl, "cycle_flash", icon="flash_off" if state.flash_mode == "off" else "flash",
-                     active=state.flash_status == "firing").right + 4
+            x = chip(x, chip_w(fl, "flash"), fl, "cycle_flash", icon="flash_off" if state.flash_mode == "off" else "flash",
+                     active=state.flash_status == "firing")
 
         warn = stats.undervoltage_now or stats.throttled_now or not stats.clock_synced
-        r_theme = pygame.Rect(W - 6 - 30 - 4 - 30, cy, 30, ch)
-        right_limit = r_theme.x - 4 - (26 if warn else 0)
-        if right_limit - x >= 40:
-            if state.processing_pending > 0:
-                r_p = pygame.Rect(x, cy, min(80, right_limit - x), ch)
-                self._chip(canvas, fonts, pal, state, r_p, f"Saving {state.processing_pending}", active=True)
-            elif state.developing_count > 0:
-                r_d = pygame.Rect(x, cy, min(110, right_limit - x), ch)
-                self._chip(canvas, fonts, pal, state, r_d, f"Dev. {state.developing_count}", icon="develop")
-            elif state.pack_counter_enabled and preset.pack_counter:
-                r_pk = pygame.Rect(x, cy, min(80, right_limit - x), ch)
-                self._chip(canvas, fonts, pal, state, r_pk, f"Pack {state.pack_shots_left}/{state.pack_capacity}")
-                hits.append(HitBox(pygame.Rect(r_pk.x, 0, r_pk.width, 40), "reset_pack"))
-            else:
-                gb = stats.disk_free_mb / 1024.0
-                disk = "Disk low" if stats.disk_low else f"{gb:.0f} GB"
-                q = sync_summary.get("pending", 0) + sync_summary.get("failed", 0) + sync_summary.get("uploading", 0)
-                if state.sync_enabled and state.sync_offline and q > 0:
-                    sync = f"Offline ↑{q}"
-                elif state.sync_enabled:
-                    sync = f"↑{q}" if q > 0 else "Synced"
-                else:
-                    sync = "Local"
-                info = f"{disk} · {sync}"
-                w = min(right_limit - x, text_width(fonts.caption, info) + 18)
-                r_info = pygame.Rect(x, cy, w, ch)
-                draw_rrect(canvas, r_info, pal.chip_rgba, radius=ch // 2)
-                blit_text(canvas, fonts.caption, info, pal.text_sec if pal.mode == "light" else pal.fg,
-                          center=r_info.center, max_w=w - 12)
+        right = r_set.x - 5
         if warn:
-            draw_circle(canvas, (r_theme.x - 16, cy + ch // 2), 12, pal.selected_bg)
-            draw_icon(canvas, "warn", r_theme.x - 16, cy + ch // 2 - 1, 13, pal.selected_fg)
-        self._chip(canvas, fonts, pal, state, r_theme, None, icon="sun" if pal.mode == "light" else "moon",
-                   active=self._pressed(r_theme.inflate(4, 10), state))
-        hits.append(HitBox(pygame.Rect(r_theme.x - 2, 0, r_theme.width + 4, 40), "toggle_theme"))
-        r_set = pygame.Rect(W - 6 - 30, cy, 30, ch)
+            draw_circle(canvas, (right - 13, cy + ch // 2), 13, pal.selected_bg)
+            draw_icon(canvas, "warn", right - 13, cy + ch // 2 - 1, 14, pal.selected_fg)
+            right -= 31
+        # status, right-aligned against the settings button
+        status, status_act, status_active = None, None, False
+        if state.processing_pending > 0:
+            status, status_active = f"Saving {state.processing_pending}", True
+        elif state.developing_count > 0:
+            status = f"Developing {state.developing_count}"
+        elif state.pack_counter_enabled and preset.pack_counter:
+            status, status_act = f"Pack {state.pack_shots_left}/{state.pack_capacity}", "reset_pack"
+        else:
+            gb = stats.disk_free_mb / 1024.0
+            disk = "Disk low" if stats.disk_low else f"{gb:.0f} GB"
+            q = sync_summary.get("pending", 0) + sync_summary.get("failed", 0) + sync_summary.get("uploading", 0)
+            if state.sync_enabled and state.sync_offline and q > 0:
+                sync = f"Offline ↑{q}"
+            elif state.sync_enabled:
+                sync = f"↑{q}" if q > 0 else "Synced"
+            else:
+                sync = "Local"
+            status = f"{disk} · {sync}"
+            if right - x < text_width(fonts.caption, status) + 20:
+                status = disk
+        avail = right - x
+        if status and avail >= 44:
+            sf = fonts.caption if status_act is None and not status_active else f
+            w = min(avail, text_width(sf, status) + 20)
+            r_st = pygame.Rect(right - w, cy, w, ch)
+            if status_active:
+                draw_rrect(canvas, r_st, pal.selected_bg, radius=ch // 2)
+                blit_text(canvas, sf, status, pal.selected_fg, center=r_st.center, max_w=w - 12)
+            else:
+                draw_rrect(canvas, r_st, pal.chip_rgba, radius=ch // 2)
+                blit_text(canvas, sf, status, pal.text_sec if pal.mode == "light" else pal.fg,
+                          center=r_st.center, max_w=w - 12)
+            if status_act:
+                hits.append(HitBox(pygame.Rect(r_st.x, 0, r_st.width, TOP_H), status_act))
         self._chip(canvas, fonts, pal, state, r_set, None, icon="settings",
                    active=self._pressed(r_set.inflate(4, 10), state))
-        hits.append(HitBox(pygame.Rect(r_set.x - 2, 0, W - r_set.x + 2, 40), "open_settings"))
+        hits.append(HitBox(pygame.Rect(r_set.x - 2, 0, W - r_set.x + 2, TOP_H), "open_settings"))
 
-        # ---- bottom deck
-        top = H - 54
+        # ---- bottom deck: readouts, histogram and three big keys; the shutter floats on the right edge
+        top = H - DECK_H
         if pal.mode == "dark":
-            draw_vgradient(canvas, pygame.Rect(0, top - 22, W, 22), shade, 0, pal.bar_rgba[3])
+            draw_vgradient(canvas, pygame.Rect(0, top - 28, W, 28), shade, 0, pal.bar_rgba[3])
         draw_alpha_rect(canvas, pygame.Rect(0, top, W, H - top), pal.bar_rgba)
         if pal.mode == "light":
             draw_hairline(canvas, pal, 0, W, top)
         iso = state.iso if state.mode == "manual" else state.live_iso
         shut = format_shutter_us(state.shutter_us if state.mode == "manual" else state.live_shutter_us)
-        cols = [(pygame.Rect(4, top, 42, 54), "ISO", str(iso), 1),
-                (pygame.Rect(46, top, 62, 54), "SHUTTER", shut, 0),
-                (pygame.Rect(108, top, 46, 54), "EV", f"{state.ev:+.1f}", 2),
-                (pygame.Rect(154, top, 48, 54), "WB", _wb_label(state).upper()[:5], 3)]
-        for rect, lbl, val, dial in cols:
+        ro, lab = fonts.readout, fonts.micro
+        cells = (("ISO", str(iso), "1600", 1), ("SHUTTER", shut, "1/250", 0),
+                 ("EV", f"{state.ev:+.1f}", "+0.0", 2), ("WB", _wb_label(state).upper()[:4], "AUTO", 3))
+        x = 2
+        for i, (lbl, val, sample, dial) in enumerate(cells):
+            cw = max(text_width(ro, sample), text_width(lab, lbl, 1)) + 12
+            rect = pygame.Rect(x, top, cw, H - top)
+            if i:
+                pygame.draw.line(canvas, pal.border_dim, (x, top + 16), (x, H - 16))
             if self._pressed(rect, state):
-                draw_rrect(canvas, rect.inflate(-2, -6), (*pal.selected_bg, 230), radius=R_MD)
-                fg, sub = pal.selected_fg, pal.selected_fg
+                draw_rrect(canvas, rect.inflate(-2, -10), (*pal.selected_bg, 235), radius=R_MD)
+                fg = sub = pal.selected_fg
             else:
                 fg, sub = pal.fg, pal.text_muted if pal.mode == "light" else pal.text_sec
-            blit_text(canvas, fonts.micro, lbl, sub, topleft=(rect.x + 5, rect.y + 9), tracking=1)
-            blit_text(canvas, fonts.readout, val, fg, topleft=(rect.x + 4, rect.y + 23), max_w=rect.width - 6)
+            blit_text(canvas, lab, lbl, sub, topleft=(x + 6, top + 13), tracking=1)
+            blit_text(canvas, ro, val, fg, topleft=(x + 6, top + 30), max_w=cw - 8)
             hits.append(HitBox(rect, "open_manual_dial", dial))
-
-        self._draw_rgb_histogram(canvas, pal, pygame.Rect(206, top + 7, 58, 40), histogram)
-
-        for rect, icon, lbl, action in ((pygame.Rect(270, top + 5, 44, 44), "sliders", "Quick", "open_quick"),
-                                        (pygame.Rect(318, top + 5, 44, 44), "presets", "Looks", "open_presets")):
+            x += cw
+        key, kgap = DECK_H - 12, 6
+        kx = W - 6 - 3 * key - 2 * kgap
+        hist = pygame.Rect(x + 6, top + 10, kx - x - 14, key - 8)
+        if hist.width >= 34:
+            self._draw_rgb_histogram(canvas, pal, hist, histogram)
+        for i, (icon, lbl, action) in enumerate((("sliders", "Quick", "open_quick"),
+                                                 ("presets", "Looks", "open_presets"))):
+            rect = pygame.Rect(kx + i * (key + kgap), top + 6, key, key)
             pressed = self._pressed(rect, state)
-            draw_rrect(canvas, rect, pal.selected_bg if pressed else (*pal.surface, 150), radius=R_LG,
-                       border=None if pressed else (*pal.border_mid, 100))
+            draw_rrect(canvas, rect, pal.selected_bg if pressed else (*pal.surface, 170), radius=R_LG,
+                       border=None if pressed else (*pal.border_mid, 110))
             fg = pal.selected_fg if pressed else pal.fg
-            draw_icon(canvas, icon, rect.centerx, rect.y + 16, 16, fg)
-            blit_text(canvas, fonts.micro, lbl, fg, center=(rect.centerx, rect.bottom - 10))
+            draw_icon(canvas, icon, rect.centerx, rect.y + 20, 19, fg)
+            blit_text(canvas, fonts.badge, lbl, fg, center=(rect.centerx, rect.bottom - 12))
             hits.append(HitBox(rect, action))
 
-        r_gal = pygame.Rect(366, top + 5, 44, 44)
+        r_gal = pygame.Rect(kx + 2 * (key + kgap), top + 6, key, key)
         thumb = (self._load_thumb_surface(str(latest_thumb_path), r_gal.size, cover=True, radius=R_LG)
                  if latest_thumb_path else None)
         pressed = self._pressed(r_gal, state)
         if thumb is not None:
             canvas.blit(thumb, r_gal.topleft)
-            draw_rrect(canvas, r_gal, None, radius=R_LG, border=(*pal.fg, 210), border_w=3 if pressed else 2)
+            draw_rrect(canvas, r_gal, None, radius=R_LG, border=(*pal.fg, 220), border_w=3 if pressed else 2)
         else:
-            draw_rrect(canvas, r_gal, pal.selected_bg if pressed else (*pal.surface, 150), radius=R_LG,
-                       border=None if pressed else (*pal.border_mid, 100))
-            draw_icon(canvas, "gallery", r_gal.centerx, r_gal.centery, 20, pal.selected_fg if pressed else pal.fg)
+            draw_rrect(canvas, r_gal, pal.selected_bg if pressed else (*pal.surface, 170), radius=R_LG,
+                       border=None if pressed else (*pal.border_mid, 110))
+            draw_icon(canvas, "gallery", r_gal.centerx, r_gal.centery, 22, pal.selected_fg if pressed else pal.fg)
         hits.append(HitBox(r_gal, "open_gallery"))
 
-        r_shut = pygame.Rect(414, top - 6, W - 414, H - top + 6)
-        c = (447, top + 27)
-        draw_circle(canvas, c, 25, None, pal.fg, 3)
-        draw_circle(canvas, c, 15 if self._pressed(r_shut, state) else 18, pal.fg)
+        # ---- shutter: floating on the right edge, centred between the top bar and the deck
+        c = (W - 44, (TOP_H + top) // 2)
+        r_shut = pygame.Rect(W - 96, TOP_H + 8, 96, top - TOP_H - 16)
+        down = self._pressed(r_shut, state)
+        white = (255, 255, 255)
+        draw_circle(canvas, c, 41, (0, 0, 0, 70))
+        draw_circle(canvas, c, 35, None, (225, 225, 225) if down else white, 4)
+        draw_circle(canvas, c, 24 if down else 27, (205, 205, 205) if down else white)
         if state.burst_count > 1:
-            b = pygame.Rect(0, 0, 28, 18)
-            b.center = (c[0] + 20, c[1] - 22)
-            draw_rrect(canvas, b, pal.bg, radius=9, border=pal.fg)
-            blit_text(canvas, fonts.micro, f"×{state.burst_count}", pal.fg, center=b.center)
+            b = pygame.Rect(0, 0, 32, 20)
+            b.center = (c[0] - 30, c[1] - 32)
+            draw_rrect(canvas, b, (0, 0, 0, 200), radius=10, border=white)
+            blit_text(canvas, fonts.micro, f"×{state.burst_count}", white, center=b.center)
+        if state.timer_sec > 0:
+            b = pygame.Rect(0, 0, 32, 20)
+            b.center = (c[0] - 30, c[1] + 32)
+            draw_rrect(canvas, b, (0, 0, 0, 200), radius=10, border=white)
+            blit_text(canvas, fonts.micro, f"{state.timer_sec}s", white, center=b.center)
         hits.append(HitBox(r_shut, "shutter"))
         return hits
 
@@ -474,7 +529,7 @@ class CompactUiRenderer(UiRenderer):
             state.preset_scroll = (ids.index(cur.id) // per) * per
         max_scroll = max(0, len(ids) - per)
         state.preset_scroll = max(0, min(max_scroll, state.preset_scroll))
-        cy, ch, cw, gap = HDR + 48, 120, 124, 6
+        cy, ch, cw, gap = HDR + 46, 124, 124, 6
         r_prev = pygame.Rect(0, cy, 44, ch)
         r_next = pygame.Rect(W - 44, cy, 44, ch)
         for r, icon, dis in ((r_prev, "chevron_l", state.preset_scroll == 0),
@@ -503,9 +558,9 @@ class CompactUiRenderer(UiRenderer):
         # dock: strength - / +, frame and artifacts toggles (no slider)
         dock = pygame.Rect(M, H - 56, W - 2 * M, 50)
         draw_rrect(canvas, dock, pal.surface, radius=R_LG, border=pal.border_dim)
-        blit_text(canvas, fonts.badge, "STRENGTH", pal.text_muted, midleft=(dock.x + 12, dock.centery))
-        r_m = pygame.Rect(dock.x + 80, dock.y + 5, 44, 40)
-        r_p = pygame.Rect(dock.x + 80 + 44 + 64, dock.y + 5, 44, 40)
+        blit_text(canvas, fonts.micro, "STRENGTH", pal.text_muted, midleft=(dock.x + 10, dock.centery), tracking=1)
+        r_m = pygame.Rect(dock.x + 82, dock.y + 5, 42, 40)
+        r_p = pygame.Rect(r_m.right + 60, dock.y + 5, 42, 40)
         for r, icon, d in ((r_m, "minus", -0.1), (r_p, "plus", 0.1)):
             pressed = self._pressed(r, state)
             draw_rrect(canvas, r, pal.selected_bg if pressed else pal.surface_alt, radius=R_MD)
@@ -545,9 +600,9 @@ class CompactUiRenderer(UiRenderer):
             draw_circle(canvas, (tr.right - 13, tr.y + 13), 9, (0, 0, 0, 150))
             draw_icon(canvas, "star_filled", tr.right - 13, tr.y + 12, 10, (255, 255, 255))
         font = fonts.card_title if text_width(fonts.card_title, pdef.label) <= card.width - 14 else fonts.card_title_sm
-        blit_text(canvas, font, pdef.label, fg, midleft=(card.x + 8, card.y + 101), max_w=card.width - 14)
+        blit_text(canvas, font, pdef.label, fg, midleft=(card.x + 8, card.y + 93), max_w=card.width - 14)
         group = _GROUP_NAMES.get(pdef.group_code or "", pdef.group_code or "") if pdef.id != "none" else "No filter"
-        blit_text(canvas, fonts.caption, group, sub, midleft=(card.x + 8, card.y + 113), max_w=card.width - 14)
+        blit_text(canvas, fonts.caption, group, sub, midleft=(card.x + 8, card.y + 111), max_w=card.width - 14)
 
     # ------------------------------------------------------------------ quick menu
 
